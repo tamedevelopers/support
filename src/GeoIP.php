@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tamedevelopers\Support;
 
+use Tamedevelopers\Support\Process\Http;
 use Tamedevelopers\Support\Traits\GeoIPTrait;
 
 
@@ -103,20 +104,16 @@ class GeoIP {
         foreach (self::$providers as $provider) {
             $url = str_replace('{ip}', $ip, $provider);
 
-            $ch = curl_init();
-            curl_setopt($ch, CURLOPT_URL, $url);
-            curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-            curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);
-            curl_setopt($ch, CURLOPT_TIMEOUT, 2); // 2 second limit
-            curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 2);
-            
-            $response = curl_exec($ch);
-            $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-            unset($ch);
+            $request = Http::timeout(2)->get($url);
 
-            if ($httpCode === 200 && $response) {
-                $json = json_decode($response);
-                if (is_object($json)) return $json;
+            if ($request->successful()) {
+                $json = $request->json();
+                
+                if (is_object($json) || is_array($json)) {
+                    return (object) $json;
+                }
+
+                $request->close();
             }
         }
 

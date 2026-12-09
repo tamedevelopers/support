@@ -333,9 +333,9 @@ trait TameCoreTrait{
      */
     public static function amount($value, $default = null) 
     {
-        // accept only text
-        if (!is_string($value)) {
-            return $default;
+        // return if numeric
+        if (is_numeric($value)) {
+            return $value;
         }
 
         $s = Str::trim($value);

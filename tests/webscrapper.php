@@ -19,15 +19,23 @@ $url = [
 ];
 
 
-$scraper = WebScraper::url($url['jumia3'])
+$scraper = WebScraper::url($url['aliexpress'])
             ->setEngine('dom')
-            ->fetch()
-            ->getData();
+            ->fetch();
 
 echo "
-    <img src='{$scraper['main_image']}' style='width:200px; height: 150px; object-fit: cover; margin-bottom: 10px;'>
+    <img src='{$scraper->getMainImage()}' style='width:200px; height: 150px; object-fit: cover; margin-bottom: 10px;'>
 ";
 
 dd(
-    $scraper->toArray()
+    $scraper->getData()->toArray(),
+    $scraper->getCompany(),
+    $scraper->getName(),
+    $scraper->getAmount(),
+    $scraper->getCurrency(),
+    $scraper->getDescription(),
+    $scraper->getColors(),
+    $scraper->getSizes(),
+    $scraper->getImages(),
+    $scraper->getMainImage()
 );

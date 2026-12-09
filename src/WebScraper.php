@@ -2,9 +2,9 @@
 
 namespace Tamedevelopers\Support;
 
-use Tamedevelopers\Support\Collections\Collection;
-use Tamedevelopers\Support\Server;
 use Tamedevelopers\Support\Str;
+use Tamedevelopers\Support\Server;
+use Tamedevelopers\Support\Collections\Collection;
 use Tamedevelopers\Support\WebScraper\WebScraperApi;
 use Tamedevelopers\Support\WebScraper\WebScraperEngineTrait;
 
@@ -190,43 +190,54 @@ class WebScraper extends WebScraperApi
      * Get specific field from scraped data
      * 
      * @param string $field Field name (name, price, description, colors, sizes)
+     * @param mixed $default
      * @return mixed Field value or null if not found
      */
-    public function getField(string $field)
+    public function getField(string $field, $default = null)
     {
-        return $this->data[$field] ?? null;
+        $data = $this->data[$field] ?? null;
+
+        return $data ?: $default;
+    }
+    
+    /**
+     * Get product company
+     */
+    public function getCompany(): string|null
+    {
+        return $this->getField('company');
     }
     
     /**
      * Get product name
      */
-    public function getName(): string
+    public function getName(): string|null
     {
-        return $this->data['name'] ?? '';
+        return $this->getField('name');
     }
     
     /**
-     * Get product price
+     * Get product amount (price) as string, or empty string if not found.
      */
-    public function getPrice(): string
+    public function getAmount(): string|null
     {
-        return $this->data['price'] ?? '';
+        return $this->getField('amount');
     }
     
     /**
      * ISO 4217 code when detected (e.g. USD, EUR), or empty string.
      */
-    public function getCurrency(): string
+    public function getCurrency(): string|null
     {
-        return $this->data['currency'] ?? '';
+        return $this->getField('currency');
     }
     
     /**
      * Get product description
      */
-    public function getDescription(): string
+    public function getDescription(): string|null
     {
-        return $this->data['description'] ?? '';
+        return $this->getField('description');
     }
     
     /**
@@ -234,7 +245,7 @@ class WebScraper extends WebScraperApi
      */
     public function getColors(): array
     {
-        return $this->data['colors'] ?? [];
+        return $this->getField('colors', []);
     }
     
     /**
@@ -242,7 +253,7 @@ class WebScraper extends WebScraperApi
      */
     public function getSizes(): array
     {
-        return $this->data['sizes'] ?? [];
+        return $this->getField('sizes', []);
     }
 
     /**
@@ -252,15 +263,15 @@ class WebScraper extends WebScraperApi
      */
     public function getImages(): array
     {
-        return $this->data['images'] ?? [];
+        return $this->getField('images', []);
     }
     
     /**
      * Get main product image
      */
-    public function getMainImage(): string
+    public function getMainImage(): string|null
     {
-        return $this->data['main_image'] ?? '';
+        return $this->getField('main_image');
     }
     
     /**

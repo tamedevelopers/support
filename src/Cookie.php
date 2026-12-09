@@ -6,6 +6,7 @@ namespace Tamedevelopers\Support;
 
 use Tamedevelopers\Support\Str;
 use Tamedevelopers\Support\Time;
+use Tamedevelopers\Support\Server;
 use Tamedevelopers\Support\Process\Http;
 
 final class Cookie{
@@ -74,15 +75,7 @@ final class Cookie{
         $expires = self::minutesToExpire($minutes);
 
         // create default values
-        $data = self::getDefaultPathAndDomain(
-            $value, 
-            $path, 
-            $domain, 
-            $secure, 
-            $httponly,
-            $force, 
-            $samesite
-        );
+        $data = self::getDefaultPathAndDomain($value, $path, $domain, $secure, $httponly, $force, $samesite);
 
         // Set the cookie if headers not sent or forced
         if (!headers_sent() || $data['force'] === true) {
@@ -97,12 +90,12 @@ final class Cookie{
             self::normalizeCookie(
                 $name, 
                 $value, 
-                (int) $expires, 
-                (string) $data['path'], 
-                (string) $data['domain'], 
-                (bool) $data['secure'], 
-                (bool) $data['httponly'], 
-                (string) $data['samesite']
+                $expires, 
+                $data['path'], 
+                $data['domain'], 
+                $data['secure'], 
+                $data['httponly'], 
+                $data['samesite']
             );
         }
     }
@@ -116,16 +109,25 @@ final class Cookie{
      */
     public static function forget($name, $withSubdomain = false)
     {
-        $expire = time() - 3600;
+        // Fetch secure and samesite context safely without triggering recursion
+        $default = Http::getSessionConfig([
+            'expire' => time() - 3600
+        ]);
+
+        $expire     = $default['expire'];
+        $secure     = $default['secure'];
+        $samesite   = $default['same_site'];
+        $domain     = $default['domain'];
+        $path       = '/';
 
         // Clear host-only variant (no domain)
-        self::set($name, null, $expire, '/', null);
+        self::normalizeCookie($name, '', $expire, $path, $domain, $secure, false, $samesite);
 
-        // Clear subdomain-scoped variant if domain exists
-        if($withSubdomain){
-            $domain = Http::getCookieDomain($withSubdomain);
-            if (!empty($domain) && Str::startsWith($domain, '.')) {
-                self::set($name, null, $expire, '/', $domain);
+        // Clear subdomain-scoped variant if requested and present
+        if ($withSubdomain) {
+            $subDomain = Http::getCookieDomain(true);
+            if (!empty($subDomain) && Str::startsWith($subDomain, '.')) {
+                self::normalizeCookie($name, '', $expire, $path, $subDomain, $secure, false, $samesite);
             }
         }
     }
@@ -390,19 +392,36 @@ final class Cookie{
      */
     private static function normalizeCookie($name, $value, $expires, $path, $domain, $secure, $httponly, $samesite)
     {
-        // PHP 7.3+ supports array options
-        if (PHP_VERSION_ID >= 70300) {
-            @setcookie($name, $value, [
-                'expires'  => $expires,
-                'path'     => $path,
-                'domain'   => $domain,
-                'secure'   => $secure,
-                'httponly' => $httponly,
-                'samesite' => $samesite,
-            ]);
-        } else {
-            // fails (older PHP), fallback to legacy signature
-            @setcookie($name, $value, $expires, $path, $domain, $secure, $httponly);
+        $name       = (string) $name;
+        $value      = (string) $value;
+        $expires    = (int) $expires;
+        $path       = (string) $path;
+        $domain     = (string) $domain;
+        $secure     = (bool) $secure;
+        $httponly   = (bool) $httponly;
+        $samesite   = (string) $samesite;
+
+        if(empty($name)){
+            return;
+        } 
+
+        try {
+            // PHP 7.3+ supports array options
+            if (PHP_VERSION_ID >= 70300) {
+                @setcookie($name, $value, [
+                    'expires'  => $expires,
+                    'path'     => $path,
+                    'domain'   => $domain,
+                    'secure'   => $secure,
+                    'httponly' => $httponly, 
+                    'samesite' => $samesite,
+                ]);
+            } else {
+                // fails (older PHP), fallback to legacy signature
+                @setcookie($name, $value, $expires, $path, $domain, $secure, $httponly);
+            }
+        } catch (\Throwable $th) {
+            // 
         }
     }
 

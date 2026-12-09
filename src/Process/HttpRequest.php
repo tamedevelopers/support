@@ -449,7 +449,7 @@ class HttpRequest implements RequestInterface
         $cookies = self::cookies();
         if (!empty($cookies)) {
             foreach ($cookies as $cookieName => $value) {
-                $class->forget($cookieName, true);
+                $class->forget($cookieName, $force);
             }
         }
 
