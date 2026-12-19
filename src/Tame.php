@@ -1951,7 +1951,7 @@ class Tame extends TameHelper{
         }
 
         // Check if we have a cached key file
-        $cachePath = base_path('storage/cache/tame_crypt_key.lock');
+        $cachePath = tbase_path('storage/cache/tame_crypt_key.lock');
         
         if (File::exists($cachePath)) {
             $cachedKey = File::get($cachePath);

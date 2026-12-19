@@ -30,7 +30,7 @@ trait ServiceTrait{
         $baseNamespace = 'App\\Services';
         $namespace     = $baseNamespace . ($relativePath ? '\\' . str_replace('/', '\\', $relativePath) : '');
 
-        $basePath  = app_path('Services');
+        $basePath  = tapp_path('Services');
         $directory = $basePath . ($relativePath ? '/' . $relativePath : '');
         $filePath  = $directory . '/' . $className . '.php';
 

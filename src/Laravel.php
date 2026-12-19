@@ -95,35 +95,32 @@ class Laravel{
      * @return void
      */
     public static function svgDirective()
-    {
+    {   
         self::initBladeFacades()::directive('svg', function ($expression) {
             return "<?php
-                // Put Blade expression into an array so PHP parses arguments correctly
                 \$arguments = [{$expression}];
-
-                // Normalize args and ensure two elements
                 list(\$path, \$class) = array_pad(\$arguments, 2, '');
-                
-                // Clean quotes/whitespace
-                \$path = trim(str_replace(['\"', \"'\"], '', (string)\$path));
-                \$class = trim(str_replace(['\"', \"'\"], '', (string)\$class));
+
+                \$path = trim(str_replace(['\"', \"'\"], '', (string) \$path));
+                \$class = trim(str_replace(['\"', \"'\"], '', (string) \$class));
 
                 try {
+                    \$relativePath = ltrim(str_replace('\\\\', '/', \$path), '/');
+                    if (str_starts_with(\$relativePath, 'public/')) {
+                        \$relativePath = substr(\$relativePath, 7);
+                    }
 
-                    \$fullPath = \\Tamedevelopers\\Support\\Tame::stringReplacer(
-                        str_replace(rtrim(domain('')), '', tasset(\$path, false, false))
-                    );
+                    \$fullPath = public_path(\$relativePath);
 
                     libxml_use_internal_errors(true);
-                    if (\\Tamedevelopers\\Support\\Tame::exists(\$fullPath)) {
+                    if (is_file(\$fullPath)) {
                         \$svg = new \\DOMDocument();
-                        \$svg->load(\$fullPath);
-
-                        if (!empty(\$class)) {
-                            \$svg->documentElement->setAttribute('class', \$class);
+                        if (\$svg->load(\$fullPath) && \$svg->documentElement) {
+                            if (\$class !== '') {
+                                \$svg->documentElement->setAttribute('class', \$class);
+                            }
+                            echo \$svg->saveXML(\$svg->documentElement);
                         }
-
-                        echo \$svg->saveXML(\$svg->documentElement);
                     }
                     libxml_clear_errors();
                 } catch (\\Throwable \$e) {}

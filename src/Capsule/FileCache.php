@@ -32,7 +32,7 @@ class FileCache
      */
     public static function setCachePath(string $path = "cache"): void
     {
-        $path = storage_path($path);
+        $path = tstorage_path($path);
         File::makeDirectory($path, 0777);
         self::$cachePath = rtrim($path, '/\\');
     }

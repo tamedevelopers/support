@@ -287,7 +287,6 @@ trait TameTrait{
      * - (/) slash
      * 
      * @param string|null $path
-     * 
      * @return string
      */
     public static function stringReplacer($path = null)

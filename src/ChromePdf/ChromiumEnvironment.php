@@ -19,7 +19,7 @@ final class ChromiumEnvironment
      */
     public function isDocker(): bool
     {
-        if (@is_file(base_path('.dockerenv'))) {
+        if (@is_file(tbase_path('.dockerenv'))) {
             return true;
         }
 

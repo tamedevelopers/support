@@ -209,7 +209,7 @@ class Manager{
                 ->take(5)
                 ->map(function ($item, $index) {
                     // Make file path relative & concise (e.g. app\Services\Traits\OrderTrait.php:116)
-                    $file       = str_replace(base_path() . DIRECTORY_SEPARATOR, '', $item['file']);
+                    $file       = str_replace(tbase_path() . DIRECTORY_SEPARATOR, '', $item['file']);
                     $class      = isset($item['class']) ? class_basename($item['class']) . '->' : '';
                     $function   = $item['function'] ?? '';
 
@@ -221,7 +221,7 @@ class Manager{
             $description = sprintf(
                 "Error: %s\nLocation: %s (Line %d)\n\nApp Trace:\n%s",
                 $throwable->getMessage(),
-                str_replace(base_path() . DIRECTORY_SEPARATOR, '', $throwable->getFile()),
+                str_replace(tbase_path() . DIRECTORY_SEPARATOR, '', $throwable->getFile()),
                 $throwable->getLine(),
                 $appTrace ?: "No app trace available."
             );

@@ -1176,6 +1176,19 @@ class Str
     }
 
     /**
+     * Alias for (truncate) method
+     *
+     * @param string $value
+     * @param int $length
+     * @param string $ellipsis
+     * @return string
+     */
+    public static function limit(string $value, int $length, string $ellipsis = '...')
+    {
+        return self::truncate($value, $length, $ellipsis);
+    }
+
+    /**
      * Strip whitespace (or other characters) from the beginning and end of a string
      * @param string|null $string — The string that will be trimmed.
      *

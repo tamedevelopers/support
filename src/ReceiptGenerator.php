@@ -1077,7 +1077,7 @@ class ReceiptGenerator {
         
         unset($image);
 
-        $pathToImage = Str::replace(base_path(), '', $fullPath);
+        $pathToImage = Str::replace(tbase_path(), '', $fullPath);
 
         return [
             'image' => $data['basename'],

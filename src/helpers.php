@@ -470,15 +470,51 @@ if (! $Tame_isAppFramework && ! function_exists('__')) {
     }
 }
 
-if (! function_exists('base_path')) {
+if (! function_exists('tbase_path')) {
     /**
      * Get Base Directory Path.
      * 
      * @param string|null $path
      */
-    function base_path($path = null): string
+    function tbase_path($path = null): string
     {
         return Server::formatWithBaseDirectory($path);
+    }
+}
+
+if (! function_exists('tconfig_path')) {
+    /**
+     * Get Config Directory Path.
+     * 
+     * @param string|null $path
+     */
+    function tconfig_path($path = null): string
+    {
+        return tbase_path("config/{$path}");
+    }
+}
+
+if (! function_exists('tstorage_path')) {
+    /**
+     * Get Storage Directory Path.
+     * 
+     * @param string|null $path
+     */
+    function tstorage_path($path = null): string
+    {
+        return tbase_path("storage/{$path}");
+    }
+}
+
+if ( ! function_exists('tapp_path')) {
+    /**
+     * Get App Directory Path.
+     * 
+     * @param string|null $path
+     */
+    function tapp_path($path = null): string
+    {
+        return tbase_path("app/{$path}");
     }
 }
 
@@ -490,11 +526,23 @@ if (! function_exists('directory')) {
      */
     function directory($path = null): string
     {
-        return base_path($path);
+        return tbase_path($path);
     }
 }
 
-if (! function_exists('storage_path')) {
+if (! $Tame_isAppFramework && ! function_exists('base_path')) {
+    /**
+     * Get Base Directory Path.
+     * 
+     * @param string|null $path
+     */
+    function base_path($path = null): string
+    {
+        return Server::formatWithBaseDirectory($path);
+    }
+}
+
+if (! $Tame_isAppFramework && ! function_exists('storage_path')) {
     /**
      * Get Storage Directory Path.
      * 
@@ -506,7 +554,7 @@ if (! function_exists('storage_path')) {
     }
 }
 
-if (! function_exists('public_path')) {
+if (! $Tame_isAppFramework && ! function_exists('public_path')) {
     /**
      * Get Public Directory Path.
      * 
@@ -518,7 +566,7 @@ if (! function_exists('public_path')) {
     }
 }
 
-if (! function_exists('database_path')) {
+if (! $Tame_isAppFramework && ! function_exists('database_path')) {
     /**
      * Get Database Directory Path.
      * 
@@ -530,7 +578,7 @@ if (! function_exists('database_path')) {
     }
 }
 
-if (! function_exists('app_path')) {
+if (! $Tame_isAppFramework && ! function_exists('app_path')) {
     /**
      * Get App Directory Path.
      * 
@@ -542,7 +590,7 @@ if (! function_exists('app_path')) {
     }
 }
 
-if (! function_exists('config_path')) {
+if (! $Tame_isAppFramework && ! function_exists('config_path')) {
     /**
      * Get Config Directory Path.
      * 
@@ -554,7 +602,7 @@ if (! function_exists('config_path')) {
     }
 }
 
-if (! function_exists('lang_path')) {
+if (! $Tame_isAppFramework && ! function_exists('lang_path')) {
     /**
      * Get Language Directory Path.
      * 
