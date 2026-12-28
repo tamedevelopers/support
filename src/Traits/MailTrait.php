@@ -154,6 +154,12 @@ trait MailTrait{
      * @var mixed
      */
     private static $staticData;
+    
+    /**
+     * Configuration options
+     * @var mixed
+     */
+    private static $configOptions;
 
     /**
      * Convert input to an array of valid email addresses.
@@ -442,29 +448,45 @@ trait MailTrait{
     {
         // mailer smtp
         $this->mailer->isSMTP();
-
-        // set to 1 or 2 to see the response from mail server
-        $this->mailer->SMTPDebug = $options['debug']; 
-
-        // prevent the session from being closed after each message
-        $this->mailer->SMTPKeepAlive = $options['keep_alive']; 
-
-        // Set timeout
-        $this->mailer->Timeout = $options['timeout'];
-
-        // trim port
-        $this->smtpData['port'] = $this->smtpData['port'];
-
-        //check mailer port type
-        if((int) $this->smtpData['port'] === 465){
-            // 465 | PHPMailer::ENCRYPTION_SMTPS - Enable SSL encryption
-            $this->mailer->SMTPSecure =  PHPMailer::ENCRYPTION_SMTPS; 
-        } else{
-            // 587 - Enable TLS encryption
-            $this->mailer->SMTPSecure = PHPMailer::ENCRYPTION_STARTTLS; 
-        }
         
-        // Disable some SSL checks. 
+        $this->mailer->SMTPDebug        = $options['debug']; 
+        $this->mailer->SMTPKeepAlive    = $options['keep_alive']; 
+        $this->mailer->Timeout          = $options['timeout'];
+        
+        // mailer config
+        $this->setupMailerOptions();
+        $this->setupMailerEncryption();
+        
+        $this->mailer->SMTPAuth = true;
+        $this->mailer->CharSet  = 'UTF-8';
+        $this->mailer->Username = $this->smtpData['username'];
+        $this->mailer->Password = $this->smtpData['password'];
+        $this->mailer->Host     = $this->smtpData['host'];
+        $this->mailer->Port     = $this->smtpData['port']; 
+    }
+
+    /**
+     * Configure Mailer options
+     */
+    private function setupMailerEncryption(): void
+    {
+        $port = (int) $this->smtpData['port'] ?? null;
+        $encryption = $this->smtpData['encryption'] ?? null;
+        
+        if($port === 465){
+            $this->mailer->SMTPSecure =  PHPMailer::ENCRYPTION_SMTPS; 
+        } elseif($port === 587) {
+            $this->mailer->SMTPSecure = PHPMailer::ENCRYPTION_STARTTLS; 
+        } else{
+            $this->mailer->SMTPSecure = Str::lower($encryption); 
+        }
+    }
+
+    /**
+     * Configure Mailer options
+     */
+    private function setupMailerOptions(): void
+    {
         $this->mailer->SMTPOptions = [
             'ssl' => [
                 'verify_peer' => false,
@@ -482,13 +504,6 @@ trait MailTrait{
                 'pipelining' => true
             ]
         ];
-        
-        $this->mailer->SMTPAuth = true;
-        $this->mailer->CharSet  = 'UTF-8';
-        $this->mailer->Username = $this->smtpData['username'];
-        $this->mailer->Password = $this->smtpData['password'];
-        $this->mailer->Host     = $this->smtpData['host'];
-        $this->mailer->Port     = $this->smtpData['port']; 
     }
 
     /**
@@ -556,6 +571,23 @@ trait MailTrait{
     public function getSMTPData(): array
     {
         return $this->smtpData;
+    }
+
+    /**
+     * Retrieve the current configuration data.
+     */
+    public function configOptions(): array
+    {
+        $data = self::$staticConfigOptions;
+
+        if(empty($data)){
+            $this->configureSMTPData();
+            $data = $this->smtpData;
+        }
+
+        $data['from'] = $this->from;
+
+        return $data;
     }
 
     /**

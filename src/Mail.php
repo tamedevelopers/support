@@ -178,12 +178,12 @@ class Mail{
     /**
      * Set the email subject.
      *
-     * @param string $subject
+     * @param string $value
      * @return $this
      */
-    public function subject($subject)
+    public function subject($value)
     {
-        $this->subject = $subject;
+        $this->subject = $value;
 
         return $this;
     }
@@ -191,12 +191,12 @@ class Mail{
     /**
      * Set the email body.
      *
-     * @param string $body
+     * @param string $value
      * @return $this
      */
-    public function body($body)
+    public function body($value)
     {
-        $this->body = $body;
+        $this->body = $value;
 
         return $this;
     }
@@ -204,13 +204,13 @@ class Mail{
     /**
      * Set the email sending Transport.
      *
-     * @param 'smtp'|'zeptomail'|'sendgrid'|'mailgun'|'mailjet'|'postmark'|'ses'|'mailchimp'|'socketlabs'|'elastic'|'brevo' $transport
+     * @param 'smtp'|'zeptomail'|'sendgrid'|'mailgun'|'mailjet'|'postmark'|'ses'|'mailchimp'|'socketlabs'|'elastic'|'brevo' $value
      * 
      * @return $this
      */
-    public function transport($transport = 'smtp')
+    public function transport($value = 'smtp')
     {
-        $this->transport = $transport;
+        $this->transport = $value;
 
         self::$staticTransport = $this->transport;
 
@@ -265,12 +265,12 @@ class Mail{
     /**
      * Delete attachments from server after mail has been sent
      *
-     * @param bool $delete
+     * @param bool $value
      * @return $this
      */
-    public function delete($delete)
+    public function delete($value)
     {
-        $this->deleteAttachment = $delete;
+        $this->deleteAttachment = $value;
 
         return $this;
     }
@@ -278,12 +278,12 @@ class Mail{
     /**
      * Flush Buffering from the server to avoid waiting for mail response before reload
      *
-     * @param bool $flush
+     * @param bool $value
      * @return $this
      */
-    public function flush($flush)
+    public function flush($value)
     {
-        $this->flushBuffering = $flush;
+        $this->flushBuffering = $value;
 
         return $this;
     }
@@ -291,12 +291,25 @@ class Mail{
     /**
      * Debug error code for development purpose only
      *
-     * @param int $debug
+     * @param '0'|'1'|'2'|int $value
      * @return $this
      */
-    public function debug($debug)
+    public function debug($value)
     {
-        $this->debug = $debug;
+        $this->debug = (int) $value;
+
+        return $this;
+    }
+
+    /**
+     * Email Connection timeout in seconds.
+     *
+     * @param int $value
+     * @return $this
+     */
+    public function timeout($value = 10)
+    {
+        $this->timeout = (int) $value;
 
         return $this;
     }

@@ -45,15 +45,17 @@ $mailer
     ->subject('New subject')
     ->body('Hello this is a body text')
     ->altBody('fff')
+    // ->debug('2')
     ->attach(
         'New Units File',
         base_path("thousand_units.png"), 
     )
     ->flush(true)
-    ->send(function($response){
+    ->send(function($response) use($mailer) {
         // $response
         dump(
-            $response
+            $response,
+            $mailer->configOptions()
         );
     });
 
