@@ -389,7 +389,7 @@ class Server{
         $lines       = [];
 
         foreach ($array as $key => $value) {
-            $keyStr = is_int($key) ? $key : "'" . addslashes($key) . "'";
+            $keyStr = is_int($key) ? $key : "'" . self::escapeSingleQuoted((string) $key) . "'";
 
             if (is_array($value)) {
                 $lines[] = "{$indent}{$keyStr} => [";
@@ -416,12 +416,85 @@ class Server{
             return $value ? 'true' : 'false';
         }
 
-        if (is_int($value) || is_float($value)) {
-            return var_export($value, true);
+        if (is_int($value)) {
+            return (string) $value;
+        }
+
+        if (is_float($value)) {
+            return self::formatFloat($value);
         }
 
         // strings
-        return "'" . addslashes((string) $value) . "'";
+        return "'" . self::escapeSingleQuoted(self::normalizeJsonString((string) $value)) . "'";
+    }
+
+    /**
+     * Format a float using the shortest representation that round-trips
+     * (PHP's serialize_precision = -1), without scientific notation.
+     */
+    private static function formatFloat(float $value): string
+    {
+        if (!is_finite($value)) {
+            return '0';
+        }
+
+        // Shortest round-trip representation (respects serialize_precision = -1)
+        $str = json_encode($value);
+
+        // json_encode can still emit exponent form for very small/large floats
+        if (stripos($str, 'e') !== false) {
+            $str = rtrim(rtrim(sprintf('%.14F', $value), '0'), '.');
+            if ($str === '' || $str === '-0') {
+                $str = '0';
+            }
+        }
+
+        // Normalize "-0" and trailing ".0"
+        if ($str === '-0' || $str === '-0.0') {
+            $str = '0';
+        }
+
+        // If it ends with ".0", strip it (PHP float 1.0 → 1)
+        if (str_ends_with($str, '.0')) {
+            $str = substr($str, 0, -2);
+        }
+
+        return $str;
+    }
+
+    /**
+     * Escape a value for use inside a PHP single-quoted string.
+     * Only backslashes and single quotes need escaping in PHP single-quoted strings.
+     * Double quotes must NOT be escaped (addslashes() corrupts JSON).
+     */
+    private static function escapeSingleQuoted(string $value): string
+    {
+        return str_replace(['\\', "'"], ['\\\\', "\\'"], $value);
+    }
+
+    /**
+     * If the string is a JSON payload that was previously escaped (e.g. {\"key\":1}),
+     * unescape it and re-encode cleanly so it contains no stray backslashes.
+     * Non-JSON strings are returned untouched.
+     */
+    private static function normalizeJsonString(string $value): string
+    {
+        if (!self::isValidJson($value)) {
+            // Try unescaping once in case it's a double-encoded JSON string
+            $unescaped = stripslashes($value);
+            if ($unescaped !== $value && self::isValidJson($unescaped)) {
+                $value = $unescaped;
+            } else {
+                return $value;
+            }
+        }
+
+        $decoded = json_decode($value, true);
+        if (json_last_error() !== JSON_ERROR_NONE) {
+            return $value;
+        }
+
+        return json_encode($decoded, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
     }
     
 }
