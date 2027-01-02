@@ -19,7 +19,7 @@ $url = [
 ];
 
 
-$scraper = WebScraper::url($url['amazon'])
+$scraper = WebScraper::url($url['walmart'])
         ->setEngine('dom')
         ->fetch();
 

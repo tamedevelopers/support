@@ -111,7 +111,7 @@ trait WebScraperEngineTrait
             $this->extractShopify($html),
             $this->extractJsonLd($crawler),
             $this->extractWooCommerce($crawler),
-            $this->extractAmazon($html),
+            $this->extractAmazon($html, $crawler),
             $this->extractWalmart($crawler),
             $this->extractAliExpress($html, $crawler),
         ];
@@ -141,7 +141,7 @@ trait WebScraperEngineTrait
         if (count($images) < 2) {
             $images = array_merge($images, array_filter([$og['image']]), $this->getNodeImages($crawler));
         }
-        $images = $this->cleanImages($images) ?: [$this->generateCompanyPlaceholderSvg()];
+        $images = $this->sameSource($this->cleanImages($images)) ?: [$this->generateCompanyPlaceholderSvg()];
 
         $title = $pick('name')
             ?? $this->getNodeText($crawler, '#productTitle')
@@ -309,7 +309,7 @@ trait WebScraperEngineTrait
     /**
      * Amazon keeps its variation values in an inline script.
      */
-    protected function extractAmazon(string $html): array
+    protected function extractAmazon(string $html, Crawler $crawler): array
     {
         $data = ['colors' => [], 'sizes' => [], 'images' => []];
 
@@ -330,6 +330,10 @@ trait WebScraperEngineTrait
         if (preg_match_all('/"hiRes"\s*:\s*"(https:[^"]+)"/', $html, $matches)) {
             $data['images'] = $matches[1];
         }
+
+        // the meta description is a category blurb, the bullet points are the real one
+        $bullets = $crawler->filter('#feature-bullets li')->each(fn(Crawler $li) => $li->text());
+        $data['description'] = implode(' ', $bullets) ?: $this->getNodeText($crawler, '#productDescription');
 
         return $data;
     }
@@ -431,6 +435,10 @@ trait WebScraperEngineTrait
     private function cleanDescription($description): string
     {
         $text = $this->cleanText($description);
+
+        if (preg_match('/^(Online Shopping for|Amazon\.com\s*:)/i', $text)) {
+            return '';
+        }
 
         return mb_strlen($text) < 90 && stripos($text, $this->company) !== false ? '' : $text;
     }
@@ -1026,6 +1034,18 @@ trait WebScraperEngineTrait
         }
 
         return $best;
+    }
+
+    /** Drop pictures hosted elsewhere, e.g. imgur banners in a seller's description */
+    private function sameSource(array $images): array
+    {
+        if (!$images) {
+            return [];
+        }
+
+        $main = $this->extractCompanyDomain($images[0]);
+
+        return array_values(array_filter($images, fn($url) => $this->extractCompanyDomain($url) === $main));
     }
 
     /** Absolute, filtered and de-duplicated image list */

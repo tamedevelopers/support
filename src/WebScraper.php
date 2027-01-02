@@ -239,6 +239,10 @@ class WebScraper extends WebScraperApi
         if ($this->engine !== 'dom' && $this->findChrome()) {
             $steps['chromium'] = fn() => $this->fetchViaHeadlessBrowser($this->rawUrl);
         }
+        // AliExpress loads the price late, so one more render often gets it
+        if ($this->company === 'aliexpress' && isset($steps['chromium'])) {
+            $steps['chromium-retry'] = $steps['chromium'];
+        }
         if (!empty($this->apiConfig)) {
             $steps['api'] = fn() => $this->fetchViaApiDriver($this->rawUrl);
         }
