@@ -2,6 +2,8 @@
 
 namespace Tamedevelopers\Support;
 
+use GuzzleHttp\Client;
+use GuzzleHttp\Promise\Utils;
 use Tamedevelopers\Support\Str;
 use Tamedevelopers\Support\Server;
 use Tamedevelopers\Support\Collections\Collection;
@@ -42,11 +44,11 @@ class WebScraper extends WebScraperApi
     protected string $company;
 
     /**
-     * Scraping engine strategy ('dom' or 'chromium').
+     * Scraping engine strategy ('auto', 'dom' or 'chromium').
      *
      * @var string
      */
-    protected string $engine = 'dom';
+    protected string $engine = 'auto';
 
     /**
      * Parsed e-commerce product payload.
@@ -82,6 +84,15 @@ class WebScraper extends WebScraperApi
      * @var array|null
      */
     protected ?array $apiConfig = null;
+
+    /** Response already downloaded by many() */
+    protected ?array $prefetched = null;
+
+    /** URL after redirects, used to resolve relative links */
+    protected ?string $finalUrl = null;
+
+    /** Allow localhost and private network targets */
+    protected bool $allowPrivate = false;
 
     /**
      * List of realistic user-agent strings for browser impersonation.
@@ -123,7 +134,7 @@ class WebScraper extends WebScraperApi
     /**
      * Set the scraping execution engine.
      *
-     * @param 'dom'|'chromium' $engine
+     * @param 'auto'|'dom'|'chromium' $engine
      * @return $this
      */
     public function setEngine(string $engine)
@@ -145,33 +156,130 @@ class WebScraper extends WebScraperApi
     }
 
     /**
-     * Executes the HTTP request, handles fallbacks, and triggers DOM extraction.
+     * Allow private network URLs. Never enable this for user supplied URLs.
+     *
+     * @return $this
+     */
+    public function allowPrivateHosts(bool $allow = true)
+    {
+        $this->allowPrivate = $allow;
+        return $this;
+    }
+
+    /**
+     * Scrape many URLs, downloading them concurrently.
+     *
+     * @param array<int|string, string> $urls
+     * @param callable|null $configure  fn(WebScraper $scraper) for api keys, proxy etc.
+     * @param int $concurrency
+     * @return array<int|string, static>  Same keys as $urls
+     */
+    public static function many(array $urls, ?callable $configure = null, int $concurrency = 10): array
+    {
+        $client  = new Client();
+        $results = [];
+
+        foreach (array_chunk($urls, max(1, $concurrency), true) as $chunk) {
+            $promises = [];
+
+            foreach ($chunk as $key => $url) {
+                $scraper = new static($url);
+                if ($configure) {
+                    $configure($scraper);
+                }
+                $results[$key] = $scraper;
+
+                if ($scraper->engine !== 'chromium' && $scraper->isSafeUrl($scraper->rawUrl)) {
+                    $promises[$key] = $client->getAsync($scraper->rawUrl, $scraper->requestOptions());
+                }
+            }
+
+            foreach (Utils::settle($promises)->wait() as $key => $result) {
+                $results[$key]->prefetched = $result;
+            }
+
+            foreach (array_keys($chunk) as $key) {
+                $results[$key]->fetch();
+            }
+        }
+
+        return $results;
+    }
+
+    /**
+     * Tries the fastest method first and only escalates when the result is
+     * blocked or has no name/price: direct request, local Chrome, scraping API.
      *
      * @return $this
      */
     public function fetch()
     {
-        try {
-            if (!empty($this->apiConfig)) {
-                $html = $this->fetchViaApiDriver($this->rawUrl);
-            } elseif (in_array($this->engine, ['headless', 'chrome', 'chromium'])) {
-                $html = $this->fetchViaHeadlessBrowser($this->rawUrl);
-            } else {
-                $html = $this->fetchViaGuzzle($this->rawUrl);
-            }
-        } catch (\Throwable $e) {
-            $this->fetchError = $e->getMessage();
-            $html = '';
+        $this->data       = [];
+        $this->fetchError = null;
+        $this->httpStatus = 0;
+
+        $steps = [];
+        if (!in_array($this->engine, ['headless', 'chrome', 'chromium'])) {
+            $steps['direct'] = fn() => $this->fetchViaGuzzle($this->rawUrl);
+        }
+        if ($this->engine !== 'dom' && $this->findChrome()) {
+            $steps['chromium'] = fn() => $this->fetchViaHeadlessBrowser($this->rawUrl);
+        }
+        if (!empty($this->apiConfig)) {
+            $steps['api'] = fn() => $this->fetchViaApiDriver($this->rawUrl);
         }
 
-        if (!empty($html)) {
-            $this->parseHtml($html);
+        $best = [];
+        $bestScore = -1;
+        $used = $this->engine;
+
+        if (!$this->isSafeUrl($this->rawUrl)) {
+            $this->fetchError = 'URL is not a public http(s) address.';
+            $steps = [];
+        } elseif (empty($steps)) {
+            $this->fetchError = 'Chrome was not found. Set CHROME_PATH or configure a scraping API.';
+        }
+
+        foreach ($steps as $name => $step) {
+            try {
+                $html = (string) $step();
+
+                // a missing page will not appear with another method
+                if ($name === 'direct' && in_array($this->httpStatus, [404, 410])) {
+                    $this->fetchError = "Page not found (HTTP {$this->httpStatus}).";
+                    break;
+                }
+
+                if ($this->isBlockedPage($html)) {
+                    $this->fetchError = "Blocked by the website (HTTP {$this->httpStatus}).";
+                    continue;
+                }
+
+                $this->parseHtml($html);
+                $score = (!empty($this->data['name']) ? 1 : 0) + (!empty($this->data['amount']) ? 2 : 0);
+
+                if ($score > $bestScore) {
+                    [$best, $bestScore, $used] = [$this->data, $score, $name];
+                }
+
+                if ($score === 3) {
+                    break;
+                }
+            } catch (\Throwable $e) {
+                $this->fetchError = $e->getMessage();
+            }
+        }
+
+        if ($best) {
+            $this->data = $best;
+            $this->fetchError = null;
         } else {
             $this->setDefaultFallbackData();
         }
 
         // Attach audit fingerprint metadata payload
         $this->attachFingerprint();
+        $this->data['raw_data']['engine'] = $used;
 
         return $this;
     }
@@ -263,6 +371,11 @@ class WebScraper extends WebScraperApi
      */
     public function getImages(): array
     {
+        /**
+         * getMainImage
+         *
+         * @return string|null
+         */
         return $this->getField('images', []);
     }
     

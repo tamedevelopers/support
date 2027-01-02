@@ -2,6 +2,7 @@
 
 use Tamedevelopers\Support\Collections\Collection;
 use Tamedevelopers\Support\Process\HttpRequest;
+use Tamedevelopers\Support\ChromePdf\ChromePdf;
 use Tamedevelopers\Support\Capsule\FileCache;
 use Tamedevelopers\Support\AutoloadRegister;
 use Tamedevelopers\Support\Capsule\FileBag;
@@ -153,6 +154,16 @@ if (! function_exists('NumberToWords')) {
     function NumberToWords(): NumberToWords
     {
         return new NumberToWords();
+    }
+}
+
+if (! function_exists('ChromePDF')) {
+    /**
+     * Get PDF instance.
+     */
+    function ChromePDF(): ChromePdf
+    {
+        return new ChromePdf();
     }
 }
 

@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Tamedevelopers\Support\WebScraper;
 
 use GuzzleHttp\Client;
+use GuzzleHttp\Psr7\Uri;
+use GuzzleHttp\Psr7\UriResolver;
 use Tamedevelopers\Support\Str;
 use Tamedevelopers\Support\Tame;
 use Tamedevelopers\Support\Time;
@@ -79,12 +81,12 @@ trait WebScraperEngineTrait
             $blockSignals[] = 'fetch:error';
         }
 
-        $isBlocked = !empty($blockSignals);
+        $isBlocked = (bool) $this->fetchError;
 
         $this->data['scraped_at'] = (new Time)->format('Y-m-d H:i:s');
         $this->data['raw_data']   = [
             'engine'        => $this->engine,
-            'final_url'     => $this->rawUrl,
+            'final_url'     => $this->finalUrl ?? $this->rawUrl,
             'http_status'   => $this->httpStatus,
             'blocked'       => $isBlocked,
             'block_signals' => $blockSignals,
@@ -94,7 +96,7 @@ trait WebScraperEngineTrait
     }
 
     /**
-     * Parses the HTML body using Json-LD, OpenGraph, and native DOM selectors.
+     * Merges every data source found in the page, most reliable first.
      *
      * @param string $html Standard HTML markup string.
      * @return void
@@ -102,131 +104,293 @@ trait WebScraperEngineTrait
     protected function parseHtml(string $html): void
     {
         $crawler = new Crawler($html);
+        $og      = $this->extractOpenGraph($crawler);
+        $dom     = $this->extractPriceAndCurrency($crawler);
 
-        $jsonLdData = $this->extractJsonLd($crawler);
-        $ogData     = $this->extractOpenGraph($crawler);
-        $domImages  = $this->getNodeImages($crawler);
+        $sources = [
+            $this->extractShopify($html),
+            $this->extractJsonLd($crawler),
+            $this->extractWooCommerce($crawler),
+            $this->extractAmazon($html),
+        ];
 
-        // --- Image Normalization Logic ---
-        $rawMainImage  = $jsonLdData['main_image'] ?? $ogData['image'] ?? ($domImages[0] ?? null);
-        $rawImagesList = array_merge($jsonLdData['images'] ?? [], $domImages);
-
-        if ($rawMainImage) {
-            array_unshift($rawImagesList, $rawMainImage);
-        }
-
-        $cleanImages = [];
-        $uniquePaths = [];
-
-        foreach ($rawImagesList as $img) {
-            $resolved = $this->resolveUrl($img);
-            
-            if ($resolved && $this->isValidImageUrl($resolved)) {
-                // Remove all query parameters completely (&odnBg=..., ?w=..., etc.)
-                $parts      = parse_url($resolved);
-                $highResUrl = ($parts['scheme'] ?? 'https') . '://' . ($parts['host'] ?? '') . ($parts['path'] ?? '');
-
-                // Normalize sizing paths like /fit-in/150x150/ or /500x500/ for deduplication
-                $pathKey = preg_replace('/\/fit-in\/\d+x\d+\/|\/\d+x\d+\//i', '/', $parts['path'] ?? '');
-
-                if (!in_array($pathKey, $uniquePaths, true)) {
-                    $uniquePaths[] = $pathKey;
-                    $cleanImages[] = $highResUrl;
+        // first non-empty value wins
+        $pick = function (string $key) use ($sources) {
+            foreach ($sources as $source) {
+                if (!empty($source[$key])) {
+                    return $source[$key];
                 }
             }
+            return null;
+        };
+
+        $amount = $this->toAmount($pick('price'))
+            ?? $this->toAmount($og['price'], $og['currency'])
+            ?? $dom['amount'];
+
+        $currency = $pick('currency') ?? $og['currency'] ?? $dom['currency'];
+        if (!$currency && preg_match('/Shopify\.currency\s*=\s*\{"active":"([A-Z]{3})"/', $html, $match)) {
+            $currency = $match[1];
         }
 
-        // --- SVG Fallback if no images are extracted ---
-        if (empty($cleanImages)) {
-            $fallbackSvg   = $this->generateCompanyPlaceholderSvg();
-            $cleanImages[] = $fallbackSvg;
+        // gallery images are only needed when structured data has few
+        $images = $pick('images') ?? [];
+        if (count($images) < 2) {
+            $images = array_merge($images, array_filter([$og['image']]), $this->getNodeImages($crawler));
         }
+        $images = $this->cleanImages($images) ?: [$this->generateCompanyPlaceholderSvg()];
 
-        // --- Amount & Currency Normalization ---
-        $priceData = $this->extractPriceAndCurrency($crawler);
-        
-        $currency = $jsonLdData['currency'] 
-            ?? $ogData['currency'] 
-            ?? $priceData['currency'];
+        $title = $pick('name')
+            ?? $this->getNodeText($crawler, '#productTitle')
+            ?? $og['title']
+            ?? $this->getNodeText($crawler, 'h1');
 
-        $amount = $jsonLdData['price'] 
-            ?? $ogData['price'] 
-            ?? $priceData['amount'];
-
-        // --- Color & Size Option Extraction ---
-        $colors = $jsonLdData['colors'] ?? $this->extractSelectOptions($crawler, ['color', 'colour', 'style']);
-        $sizes  = $jsonLdData['sizes']  ?? $this->extractSelectOptions($crawler, ['size', 'capacity']);
-
-        $title       = $jsonLdData['name'] ?? $ogData['title'] ?? $this->getNodeText($crawler, '#productTitle') ?? $this->getNodeText($crawler, 'h1');
-        $description = $jsonLdData['description'] ?? $ogData['description'] ?? $this->getNodeMeta($crawler, 'description');
+        $description = $pick('description') ?? $og['description'] ?? $this->getNodeMeta($crawler, 'description');
 
         $this->data = [
-            'sku'         => $jsonLdData['sku'] ?? $this->generateSku(),
+            'sku'         => $pick('sku') ?? $this->generateSku(),
             'company'     => ucfirst($this->company),
             'url'         => $this->cleanUrl,
-            'name'        => trim($title ?? ''),
-            'description' => trim(strip_tags($description ?? '')),
-            'main_image'  => $cleanImages[0] ?? null,
-            'images'      => array_values($cleanImages),
-            'colors'      => array_values($colors),
-            'sizes'       => array_values($sizes),
+            'name'        => $this->cleanText($title),
+            'description' => $this->cleanText($description),
+            'main_image'  => $images[0],
+            'images'      => $images,
+            'colors'      => $this->uniqueValues($pick('colors') ?? $this->extractSelectOptions($crawler, ['color', 'colour'])),
+            'sizes'       => $this->uniqueValues($pick('sizes') ?? $this->extractSelectOptions($crawler, ['size', 'capacity'])),
             'qty'         => 1,
-            'currency'    => $currency,
+            'currency'    => $currency ? strtoupper(trim((string) $currency)) : null,
             'amount'      => $amount,
         ];
     }
 
     /**
-     * Extracts Schema.org Product data from embedded JSON-LD script elements.
+     * Extracts Schema.org Product / ProductGroup data from JSON-LD.
      *
      * @param Crawler $crawler DomCrawler Instance.
      * @return array
      */
     protected function extractJsonLd(Crawler $crawler): array
     {
-        $data = [];
-        $crawler->filter('script[type="application/ld+json"]')->each(function (Crawler $node) use (&$data) {
-            $json = json_decode($node->text(), true);
-            if (!$json) {
+        $products = [];
+
+        $walk = function ($node) use (&$walk, &$products) {
+            if (!is_array($node)) {
                 return;
             }
+            if (array_intersect((array) ($node['@type'] ?? []), ['Product', 'ProductGroup'])) {
+                $products[] = $node;
+                return;
+            }
+            foreach ($node as $child) {
+                $walk($child);
+            }
+        };
 
-            $items = isset($json['@graph']) ? $json['@graph'] : [$json];
+        $crawler->filter('script[type="application/ld+json"]')->each(function (Crawler $node) use ($walk) {
+            $walk(json_decode(trim($node->text(null, false)), true));
+        });
 
-            foreach ($items as $item) {
-                if (isset($item['@type']) && (is_string($item['@type']) ? $item['@type'] === 'Product' : in_array('Product', (array)$item['@type'], true))) {
-                    $data['name']        = $item['name'] ?? null;
-                    $data['description'] = $item['description'] ?? null;
-                    $data['sku']         = $item['sku'] ?? $item['productID'] ?? null;
+        if (!$products) {
+            return [];
+        }
 
-                    if (isset($item['image'])) {
-                        $imgs = is_array($item['image']) ? $item['image'] : [$item['image']];
-                        $extractedImages = [];
+        $product  = $products[0]; // later ones are usually related items
+        $variants = array_merge([$product], $this->asList($product['hasVariant'] ?? []));
+        $data     = ['colors' => [], 'sizes' => [], 'images' => []];
 
-                        foreach ($imgs as $img) {
-                            $url = is_array($img) ? ($img['contentUrl'] ?? $img['url'] ?? null) : $img;
-                            if (is_string($url) && $this->isValidImageUrl($url)) {
-                                $extractedImages[] = $url;
-                            }
-                        }
-
-                        if (!empty($extractedImages)) {
-                            $data['main_image'] = $extractedImages[0];
-                            $data['images']     = $extractedImages;
-                        }
-                    }
-
-                    if (isset($item['offers'])) {
-                        $offers           = isset($item['offers'][0]) ? $item['offers'][0] : $item['offers'];
-                        $data['price']    = $offers['price'] ?? $offers['lowPrice'] ?? null;
-                        $data['currency'] = $offers['priceCurrency'] ?? null;
-                    }
-                    break;
+        foreach ($variants as $variant) {
+            foreach (['color' => 'colors', 'size' => 'sizes'] as $from => $to) {
+                foreach ($this->asList($variant[$from] ?? []) as $value) {
+                    $data[$to][] = is_array($value) ? ($value['name'] ?? '') : $value;
                 }
+            }
+
+            foreach ($this->asList($variant['image'] ?? []) as $image) {
+                $data['images'][] = is_array($image) ? ($image['contentUrl'] ?? $image['url'] ?? null) : $image;
+            }
+
+            foreach ($this->asList($variant['offers'] ?? []) as $offer) {
+                $spec  = $this->asList($offer['priceSpecification'] ?? [])[0] ?? [];
+                $price = $offer['price'] ?? $offer['lowPrice'] ?? $spec['price'] ?? null;
+
+                if ($price && empty($data['price'])) {
+                    $data['currency'] = $offer['priceCurrency'] ?? $spec['priceCurrency'] ?? null;
+                    $data['price']    = $this->toAmount($price, $data['currency']);
+                }
+            }
+        }
+
+        foreach (['name', 'description', 'sku', 'productID'] as $key) {
+            if (isset($product[$key]) && is_scalar($product[$key])) {
+                $data[$key === 'productID' && empty($data['sku']) ? 'sku' : $key] = (string) $product[$key];
+            }
+        }
+
+        return $data;
+    }
+
+    /**
+     * Shopify stores publish exact product data at /products/{handle}.js
+     */
+    protected function extractShopify(string $html): array
+    {
+        $url = $this->finalUrl ?? $this->rawUrl;
+
+        if (!str_contains($html, 'cdn.shopify.com') || !preg_match('~^(https?://[^/]+(?:/[^?#]*)?/products/[^/?#.]+)~i', $url, $match)) {
+            return [];
+        }
+
+        try {
+            $response = (new Client())->get($match[1] . '.js', $this->requestOptions());
+            $product  = json_decode((string) $response->getBody(), true);
+        } catch (\Throwable $e) {
+            return [];
+        }
+
+        if (empty($product['variants'])) {
+            return [];
+        }
+
+        parse_str((string) parse_url($url, PHP_URL_QUERY), $query);
+        $price = $product['price'] ?? null;
+        foreach ($product['variants'] as $variant) {
+            if (($query['variant'] ?? null) == $variant['id']) {
+                $price = $variant['price'];
+            }
+        }
+
+        $data = [
+            'name'        => $product['title'] ?? null,
+            'description' => $product['description'] ?? null,
+            'images'      => $product['images'] ?? [],
+            'price'       => $price === null ? null : $price / 100, // Shopify sends cents
+            'colors'      => [],
+            'sizes'       => [],
+        ];
+
+        foreach ($product['options'] ?? [] as $option) {
+            $name = strtolower($option['name'] ?? '');
+            if (str_contains($name, 'colo')) {
+                $data['colors'] = $option['values'];
+            } elseif (str_contains($name, 'size')) {
+                $data['sizes'] = $option['values'];
+            }
+        }
+
+        return $data;
+    }
+
+    /**
+     * WooCommerce variable products.
+     */
+    protected function extractWooCommerce(Crawler $crawler): array
+    {
+        $data = ['colors' => [], 'sizes' => []];
+
+        $crawler->filter('form.variations_form select')->each(function (Crawler $select) use (&$data) {
+            $name = strtolower((string) ($select->attr('name') ?? $select->attr('id')));
+            $key  = str_contains($name, 'colo') ? 'colors' : (str_contains($name, 'size') ? 'sizes' : null);
+
+            if ($key) {
+                $select->filter('option')->each(function (Crawler $option) use (&$data, $key) {
+                    if ($option->attr('value') !== '') {
+                        $data[$key][] = $option->text();
+                    }
+                });
             }
         });
 
         return $data;
+    }
+
+    /**
+     * Amazon keeps its variation values in an inline script.
+     */
+    protected function extractAmazon(string $html): array
+    {
+        $data = ['colors' => [], 'sizes' => [], 'images' => []];
+
+        if (!str_contains($this->company, 'amazon')) {
+            return $data;
+        }
+
+        if (preg_match('/"variationValues"\s*:\s*(\{[^{}]*\})/', $html, $match)) {
+            foreach ((array) json_decode($match[1], true) as $name => $values) {
+                if (str_contains($name, 'color')) {
+                    $data['colors'] = $values;
+                } elseif (str_contains($name, 'size')) {
+                    $data['sizes'] = $values;
+                }
+            }
+        }
+
+        if (preg_match_all('/"hiRes"\s*:\s*"(https:[^"]+)"/', $html, $matches)) {
+            $data['images'] = $matches[1];
+        }
+
+        return $data;
+    }
+
+    /** Wrap a single value or object into a list */
+    private function asList(string $value): array
+    {
+        if ($value === null || $value === '') {
+            return [];
+        }
+
+        return is_array($value) && isset($value[0]) ? $value : (is_array($value) && !$value ? [] : [$value]);
+    }
+
+    /** Plain single-spaced text */
+    private function cleanText(string $text): string
+    {
+        $text = strip_tags(html_entity_decode((string) $text, ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+
+        return trim((string) preg_replace('/\s+/u', ' ', $text));
+    }
+
+    /** Trimmed, unique, non-empty option values */
+    private function uniqueValues(array $values): array
+    {
+        $unique = [];
+
+        foreach ($values as $value) {
+            $value = is_scalar($value) ? $this->cleanText($value) : '';
+            if ($value !== '' && mb_strlen($value) < 40 && !preg_match('/^(select|choose|pick|click)\b/i', $value)) {
+                $unique[mb_strtolower($value)] = $value;
+            }
+        }
+
+        return array_values($unique);
+    }
+
+    /**
+     * "1,299.99", "1.299,99", "12.500" and "₦ 45,000" to float
+     */
+    protected function toAmount(mixed $raw, ?string $currency = null): ?float
+    {
+        if (is_int($raw) || is_float($raw)) {
+            return $raw > 0 ? (float) $raw : null;
+        }
+
+        if (!is_string($raw) || !preg_match('/\d(?:[\d.,\'\x{00A0}\x{202F} ]*\d)?/u', $raw, $match)) {
+            return null;
+        }
+
+        $number = preg_replace('/[^\d.,]/', '', $match[0]);
+        $last   = max((int) strrpos($number, '.'), (int) strrpos($number, ','));
+
+        if ($last > 0) {
+            $decimals = strlen($number) - $last - 1;
+            $mixed    = str_contains($number, '.') && str_contains($number, ',');
+            $single   = substr_count($number, $number[$last]) === 1;
+            $isDecimal = $mixed || ($single && ($decimals !== 3 || in_array($currency, ['KWD', 'BHD', 'OMR', 'JOD', 'TND'])));
+
+            $whole  = str_replace(['.', ','], '', substr($number, 0, $isDecimal ? $last : strlen($number)));
+            $number = $isDecimal ? $whole . '.' . substr($number, $last + 1) : $whole;
+        }
+
+        return (float) $number > 0 ? (float) $number : null;
     }
 
     /**
@@ -246,6 +410,71 @@ trait WebScraperEngineTrait
         ];
     }
 
+    /** Headers and limits shared by every direct request */
+    protected function requestOptions(): array
+    {
+        $options = [
+            'timeout'         => 15,
+            'connect_timeout' => 5,
+            'http_errors'     => false,
+            'decode_content'  => true,
+            'allow_redirects' => [
+                'max'             => 5,
+                'track_redirects' => true,
+                'protocols'       => ['http', 'https'],
+                'on_redirect'     => function ($request, $response, $uri) {
+                    if (!$this->isSafeUrl((string) $uri)) {
+                        throw new \RuntimeException('Redirect to a non public address.');
+                    }
+                },
+            ],
+            'headers' => [
+                'User-Agent'      => $this->userAgents[array_rand($this->userAgents)],
+                'Accept'          => 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+                'Accept-Language' => 'en-US,en;q=0.9',
+            ],
+        ];
+
+        if ($this->proxy) {
+            $options['proxy'] = $this->proxy;
+        }
+
+        return $options;
+    }
+
+    /** Only public http(s) addresses, so a URL cannot reach your own server */
+    protected function isSafeUrl(?string $url): bool
+    {
+        $parts = parse_url((string) $url);
+
+        if (!in_array(strtolower($parts['scheme'] ?? ''), ['http', 'https']) || empty($parts['host'])) {
+            return false;
+        }
+
+        if ($this->allowPrivate) {
+            return true;
+        }
+
+        $host = trim($parts['host'], '[]');
+        $ips  = filter_var($host, FILTER_VALIDATE_IP) ? [$host] : (gethostbynamel($host) ?: []);
+
+        foreach ($ips as $ip) {
+            if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {
+                return false;
+            }
+        }
+
+        return !empty($ips);
+    }
+
+    /** Captcha, challenge and error pages must not be read as products */
+    protected function isBlockedPage(string $html): bool
+    {
+        return trim($html) === ''
+            || $this->httpStatus >= 400
+            || preg_match('/<title>\s*(Just a moment|Attention Required|Access Denied|Robot Check|Are you a human)|_cf_chl_opt|cf-browser-verification|\/errors\/validateCaptcha/i', $html) === 1;
+    }
+
     /**
      * Executes HTTP request with Guzzle client using custom Headers & Proxy support.
      *
@@ -255,30 +484,22 @@ trait WebScraperEngineTrait
      */
     protected function fetchViaGuzzle(string $url): string
     {
-        $options = [
-            'timeout' => 15,
-            'verify'  => false,
-            'headers' => [
-                'User-Agent'                => $this->userAgents[array_rand($this->userAgents)],
-                'Accept'                    => 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
-                'Accept-Language'           => 'en-US,en;q=0.9',
-                'Cache-Control'             => 'no-cache',
-                'Upgrade-Insecure-Requests' => '1',
-                'Sec-Fetch-Dest'            => 'document',
-                'Sec-Fetch-Mode'            => 'navigate',
-                'Sec-Fetch-Site'            => 'none',
-                'Sec-Fetch-User'            => '?1',
-            ],
-        ];
+        if ($this->prefetched) {
+            $result = $this->prefetched;
+            $this->prefetched = null;
 
-        if ($this->proxy) {
-            $options['proxy'] = $this->proxy;
+            if ($result['state'] !== 'fulfilled') {
+                throw $result['reason'];
+            }
+            $response = $result['value'];
+        } else {
+            $response = (new Client())->get($url, $this->requestOptions());
         }
 
-        $client   = new Client();
-        $response = $client->get($url, $options);
-        
         $this->httpStatus = $response->getStatusCode();
+
+        $history = $response->getHeader('X-Guzzle-Redirect-History');
+        $this->finalUrl = $history ? end($history) : $url;
 
         return (string) $response->getBody();
     }
@@ -291,55 +512,161 @@ trait WebScraperEngineTrait
      */
     protected function fetchViaApiDriver(string $url): string
     {
-        $provider = $this->apiConfig['provider'] ?? 'generic';
-        $endpoint = $this->apiConfig['endpoint'];
         $queryParams = $this->apiConfig['params'] ?? [];
 
         // Attach requested target URL
         $queryParams['url'] = $url;
 
+        // rendering through these services can take a while
         $client = new Client([
-            'verify'          => false,
-            'timeout'         => 15,
-            'connect_timeout' => 15,
+            'timeout'         => 70,
+            'connect_timeout' => 10,
+            'http_errors'     => false,
         ]);
 
-        $response = $client->get($endpoint, [
-            'query' => $queryParams,
-        ]);
+        $response = $client->get($this->apiConfig['endpoint'], ['query' => $queryParams]);
 
         $this->httpStatus = $response->getStatusCode();
+        $this->finalUrl   = $url;
 
         return (string) $response->getBody();
     }
 
     /**
-     * Executes headless browser fallback if configured manually.
+     * Renders the page with a locally installed Chrome, Chromium or Edge.
      *
      * @param string $url Target URL.
-     * @return mixed Raw HTML payload.
+     * @return string Rendered HTML.
      */
     protected function fetchViaHeadlessBrowser(string $url)
     {
-        throw new \RuntimeException('Local headless browser strategy is not configured.');
+        $chrome = $this->findChrome();
+
+        if (!$chrome) {
+            throw new \RuntimeException('Chrome was not found. Set the CHROME_PATH environment value.');
+        }
+
+        $work = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'scrape_' . bin2hex(random_bytes(8));
+        mkdir($work, 0700, true);
+
+        try {
+            $output  = $work . DIRECTORY_SEPARATOR . 'page.html';
+            $command = [
+                $chrome, '--headless', '--disable-gpu', '--no-first-run',
+                '--disable-extensions', '--disable-background-networking',
+                '--blink-settings=imagesEnabled=false',
+                '--user-data-dir=' . $work . DIRECTORY_SEPARATOR . 'profile',
+                '--virtual-time-budget=8000',
+                '--dump-dom',
+            ];
+
+            if ($this->proxy) {
+                $command[] = '--proxy-server=' . $this->proxy;
+            }
+
+            // Chrome refuses to start as root with its sandbox
+            if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
+                $command[] = '--no-sandbox';
+            }
+
+            $command[] = $url;
+
+            $process = proc_open($command, [
+                1 => ['file', $output, 'w'],
+                2 => ['file', $work . DIRECTORY_SEPARATOR . 'error.log', 'w'],
+            ], $pipes);
+
+            if (!is_resource($process)) {
+                throw new \RuntimeException('Unable to start Chrome.');
+            }
+
+            $deadline = microtime(true) + 30;
+            while (proc_get_status($process)['running']) {
+                if (microtime(true) > $deadline) {
+                    proc_terminate($process);
+                    break;
+                }
+                usleep(50000);
+            }
+            proc_close($process);
+
+            // --dump-dom does not report a status code
+            $this->httpStatus = filesize($output) > 0 ? 200 : 0;
+            $this->finalUrl   = $url;
+
+            return (string) file_get_contents($output);
+        } finally {
+            $this->removeDirectory($work);
+        }
+    }
+
+    /** Find a Chrome, Chromium or Edge executable */
+    protected function findChrome(): ?string
+    {
+        if (!function_exists('proc_open')) {
+            return null;
+        }
+
+        $paths = [$_ENV['CHROME_PATH'] ?? null, getenv('CHROME_PATH')];
+
+        if (PHP_OS_FAMILY === 'Windows') {
+            foreach (['PROGRAMFILES', 'PROGRAMFILES(X86)', 'LOCALAPPDATA'] as $variable) {
+                if ($root = getenv($variable)) {
+                    $paths[] = $root . '\\Google\\Chrome\\Application\\chrome.exe';
+                    $paths[] = $root . '\\Microsoft\\Edge\\Application\\msedge.exe';
+                }
+            }
+        } else {
+            array_push($paths,
+                '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser',
+                '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+            );
+        }
+
+        foreach ($paths as $path) {
+            if ($path && @is_file($path)) {
+                return $path;
+            }
+        }
+
+        return null;
+    }
+
+    /** Delete Chrome's temporary folder */
+    private function removeDirectory(string $directory): void
+    {
+        if (!is_dir($directory) || is_link($directory)) {
+            return;
+        }
+
+        foreach (array_diff(scandir($directory), ['.', '..']) as $item) {
+            $path = $directory . DIRECTORY_SEPARATOR . $item;
+            is_dir($path) && !is_link($path) ? $this->removeDirectory($path) : @unlink($path);
+        }
+
+        @rmdir($directory);
     }
 
     /**
-     * Parses company host from raw URL string.
+     * Brand name from the host: de.aliexpress.com and jumia.com.ng both work.
      *
      * @param string $url Target URL.
      * @return string Parsed brand name.
      */
     protected function extractCompanyDomain(string $url)
     {
-        $host  = parse_url($url, PHP_URL_HOST) ?? '';
-        $host  = preg_replace('/^www\./', '', $host);
-        $parts = explode('.', $host);
-        return $parts[0] ?? 'unknown';
+        $parts = explode('.', strtolower((string) parse_url($url, PHP_URL_HOST)));
+        array_pop($parts); // tld
+
+        if (count($parts) > 1 && in_array(end($parts), ['com', 'co', 'org', 'net'])) {
+            array_pop($parts);
+        }
+
+        return end($parts) ?: 'unknown';
     }
 
     /**
-     * Scrapes form options/buttons corresponding to select attributes (colors, sizes).
+     * Fallback for colors and sizes: <select> options and swatch items.
      *
      * @param Crawler $crawler DomCrawler instance.
      * @param array<int, string> $keywords Matching field attributes.
@@ -348,141 +675,73 @@ trait WebScraperEngineTrait
     protected function extractSelectOptions(Crawler $crawler, array $keywords): array
     {
         $options = [];
-        
+
         foreach ($keywords as $keyword) {
-            $lower   = strtolower($keyword);
-            $ucfirst = ucfirst($lower);
+            foreach ([$keyword, ucfirst($keyword)] as $word) {
+                $selector = implode(', ', [
+                    "select[name*='{$word}'] option",
+                    "select[id*='{$word}'] option",
+                    "[id*='variation_{$word}'] li",
+                    "[class*='{$word}'] [data-value]",
+                    "[class*='swatch'][class*='{$word}'] [title]",
+                    "[data-option-name*='{$word}'] [data-value]",
+                    "input[type='radio'][name*='{$word}']",
+                ]);
 
-            // 1. Direct <select> elements matching keywords
-            $selectSelector = "select[name*='{$lower}'], select[name*='{$ucfirst}'], select[id*='{$lower}'], select[id*='{$ucfirst}']";
-            $crawler->filter($selectSelector)->each(function (Crawler $node) use (&$options) {
-                $node->filter('option')->each(function (Crawler $opt) use (&$options) {
-                    $text = trim($opt->text());
-                    if ($text !== '' && !preg_match('/(select|choose|pick)/i', $text)) {
-                        $options[] = $text;
+                $crawler->filter($selector)->each(function (Crawler $node) use (&$options) {
+                    // empty option values are the "choose one" placeholder
+                    if ($node->nodeName() === 'option' && $node->attr('value') === '') {
+                        return;
                     }
+
+                    $options[] = $node->attr('data-value') ?: $node->attr('title')
+                        ?: ($node->nodeName() === 'input' ? $node->attr('value') : $node->text());
                 });
-            });
-
-            // 2. Amazon & E-commerce Swatches (excluding carousel pagination & arrow controls)
-            $swatchSelector = implode(', ', [
-                "[id*='variation_{$lower}'] li span.a-button-text",
-                "[id*='variation_{$ucfirst}'] li span.a-button-text",
-                "[id*='twister'] [id*='{$lower}'] li span.a-button-text",
-                "[id*='twister'] [id*='{$ucfirst}'] li span.a-button-text",
-                "[class*='swatch'][class*='{$lower}']",
-                "[class*='swatch'][class*='{$ucfirst}']",
-            ]);
-
-            // Fallback selector if span.a-button-text isn't found
-            $nodes = $crawler->filter($swatchSelector);
-            if ($nodes->count() === 0) {
-                $swatchSelector = "[id*='variation_{$lower}'] li, [id*='twister'] [id*='{$lower}'] li, [class*='swatch'][class*='{$lower}']";
-                $nodes = $crawler->filter($swatchSelector);
             }
-
-            $nodes->each(function (Crawler $node) use (&$options) {
-                // Prefer title or data-value attribute if present, else fallback to text
-                $rawText = $node->attr('title') ?? $node->attr('data-value') ?? $node->text();
-
-                $cleanText = trim(preg_replace('/\s+/', ' ', strtok($rawText, "\n")));
-                
-                // Filter out pagination arrows, single digits, and standard carousel noise
-                if (
-                    $cleanText !== '' 
-                    && strlen($cleanText) > 1 
-                    && strlen($cleanText) < 30 
-                    && !preg_match('/[←→‹›«»]|^(select|choose|click|\d+)$/iu', $cleanText)
-                ) {
-                    $options[] = $cleanText;
-                }
-            });
         }
 
-        return array_values(array_unique(array_filter($options)));
+        return $this->uniqueValues($options);
     }
 
     /**
-     * Extracts currency and price from DOM when JSON-LD and OpenGraph fail.
+     * Extracts currency and price from the DOM.
      *
      * @param Crawler $crawler
      * @return array{currency: ?string, amount: ?float}
      */
     protected function extractPriceAndCurrency(Crawler $crawler): array
     {
-        $price = null;
-        $currency = null;
+        $amount   = null;
+        $currency = $this->getNodeMeta($crawler, 'product:price:currency', 'property')
+            ?? $this->getNodeMeta($crawler, 'og:price:currency', 'property')
+            ?? $this->getNodeAttribute($crawler, '[itemprop="priceCurrency"]', 'content');
 
-        // 1. Check Meta tags (e.g., twitter:data1, product:price:amount)
-        $metaPrice = $this->getNodeMeta($crawler, 'product:price:amount') 
-            ?? $this->getNodeMeta($crawler, 'twitter:data1');
-        
-        $metaCurrency = $this->getNodeMeta($crawler, 'product:price:currency') 
-            ?? $this->getNodeMeta($crawler, 'og:price:currency');
+        // specific first, generic last. "ins" is the sale price
+        $selectors = [
+            '[itemprop="price"]', '.priceToPay .a-offscreen', '#corePrice_feature_div .a-offscreen',
+            '.a-price .a-offscreen', '#priceblock_dealprice', '#priceblock_ourprice', '#price_inside_buybox',
+            '.-b.-ltr.-nn.-pxs', '.-b.-primary.-fs24', '.qa-advert-price', '[itemprop="offers"] .price',
+            '.product-price-current', '[data-pl="product-price"]', '[data-asin-price]',
+            '.summary .price ins', '.summary .price', '.product-price', '.price ins', '.price',
+        ];
 
-        if ($metaPrice) {
-            $price = (float) preg_replace('/[^\d.]/', '', $metaPrice);
-        }
+        foreach ($selectors as $selector) {
+            $node = $crawler->filter($selector);
+            if (!$node->count()) {
+                continue;
+            }
 
-        if ($metaCurrency) {
-            $currency = strtoupper(trim($metaCurrency));
-        }
+            $node = $node->first();
+            $raw  = $node->attr('content') ?: $node->attr('data-asin-price') ?: $node->text();
+            $code = $currency ?: $this->inferCurrencyFromPriceText($node->text() ?: $raw);
 
-        // 2. Fallback: Parse common Amazon/E-commerce price DOM selectors
-        if (!$price) {
-            $priceSelectors = [
-                // Amazon & Global
-                '.a-price .a-offscreen',
-                '#priceblock_ourprice',
-                '#priceblock_dealprice',
-                '.priceToPay .a-offscreen',
-                '#price_inside_buybox',
-                '[data-asin-price]',
-                // Jumia, Jiji & AliExpress
-                '.-b.-ltr.-nn.-pxs',
-                '.-b.-primary.-fs24',
-                '.qa-advert-price',
-                '.product-price-current',
-                '[data-pl="product-price"]',
-                // Generic E-commerce
-                '.product-price',
-                '.price',
-                '[itemprop="price"]'
-            ];
-
-            foreach ($priceSelectors as $selector) {
-                if ($crawler->filter($selector)->count() > 0) {
-                    $rawPrice = $crawler->filter($selector)->first()->text();
-
-                    // Infer currency if meta tags didn't provide one
-                    if (!$currency) {
-                        $currency = $this->inferCurrencyFromPriceText($rawPrice);
-                    }
-                    
-                    // Parse numerical float (handles both "1,299.99" and "1.299,99" formats)
-                    if (preg_match('/[\d,.]+/u', $rawPrice, $matches)) {
-                        $cleanNum = $matches[0];
-
-                        // If European format (e.g. 1.299,99), convert to standard float (1299.99)
-                        if (preg_match('/^\d{1,3}(\.\d{3})*,\d{2}$/', $cleanNum)) {
-                            $cleanNum = str_replace(['.', ','], ['', '.'], $cleanNum);
-                        } else {
-                            $cleanNum = str_replace(',', '', $cleanNum);
-                        }
-
-                        $price = (float) $cleanNum;
-                        if ($price > 0) {
-                            break;
-                        }
-                    }
-                }
+            if ($amount = $this->toAmount($raw, $code)) {
+                $currency = $code;
+                break;
             }
         }
 
-        return [
-            'currency' => $currency, // Defaults to null if not detected
-            'amount'   => $price,
-        ];
+        return ['currency' => $currency, 'amount' => $amount];
     }
 
     /**
@@ -493,51 +752,36 @@ trait WebScraperEngineTrait
      */
     private function inferCurrencyFromPriceText(string $raw): ?string
     {
-        $raw = trim($raw);
-
-        if ($raw === '') {
-            return null;
+        if (preg_match('/\b(USD|EUR|GBP|NGN|GHS|KES|ZAR|INR|CNY|JPY|CAD|AUD|BRL|AED|SAR|EGP|KWD)\b/', $raw, $match)) {
+            return $match[1];
         }
 
-        // Specific Multi-Character Codes / Symbols
-        if (str_contains($raw, 'A$') || str_contains($raw, 'AU$') || str_contains($raw, 'AUD')) {
-            return 'AUD';
-        }
-        if (str_contains($raw, 'C$') || str_contains($raw, 'CA$') || str_contains($raw, 'CAD')) {
-            return 'CAD';
-        }
-        if (preg_match('/^\s*R\$/u', $raw) || str_contains($raw, 'BRL')) {
-            return 'BRL';
-        }
-        if (str_contains($raw, '¥')) {
-            if (str_contains($raw, '元') || str_contains($raw, 'CNY') || str_contains($raw, 'RMB') || str_contains($raw, '人民币')) {
-                return 'CNY';
+        // longer symbols must come before "$"
+        $symbols = [
+            'CA$' => 'CAD', 'C$' => 'CAD', 'AU$' => 'AUD', 'A$' => 'AUD', 'R$' => 'BRL', 'US$' => 'USD',
+            'GH₵' => 'GHS', 'KSh' => 'KES', '₦' => 'NGN', '₹' => 'INR', '€' => 'EUR', '£' => 'GBP',
+        ];
+
+        foreach ($symbols as $symbol => $code) {
+            if (str_contains($raw, $symbol)) {
+                return $code;
             }
-            return 'JPY';
         }
 
-        // Nigerian Naira (Jumia / Jiji)
-        if (preg_match('/\b(NGN|₦)\b/u', $raw) || str_contains($raw, '₦')) {
-            return 'NGN';
+        // "$" and "¥" are shared, so the domain decides
+        $host = (string) parse_url((string) $this->rawUrl, PHP_URL_HOST);
+
+        if (str_contains($raw, '¥')) {
+            return str_ends_with($host, '.cn') ? 'CNY' : 'JPY';
         }
 
-        // Indian Rupee
-        if (preg_match('/^\s*₹/u', $raw) || (str_contains($raw, '₹') && !preg_match('/\b(USD|EUR|GBP)\b/i', $raw))) {
-            return 'INR';
-        }
-
-        // Euro
-        if (str_contains($raw, '€') || preg_match('/\bEUR\b/i', $raw)) {
-            return 'EUR';
-        }
-
-        // British Pound
-        if (str_contains($raw, '£') || preg_match('/\bGBP\b/i', $raw)) {
-            return 'GBP';
-        }
-
-        // US Dollar (matches $, US$, USD while preventing false positives from AUD/CAD)
-        if ((str_contains($raw, '$') || preg_match('/\bUSD\b/i', $raw)) && !str_contains($raw, 'A$') && !str_contains($raw, 'C$')) {
+        if (str_contains($raw, '$')) {
+            $domains = ['.ca' => 'CAD', '.au' => 'AUD', '.nz' => 'NZD', '.sg' => 'SGD', '.hk' => 'HKD', '.mx' => 'MXN'];
+            foreach ($domains as $suffix => $code) {
+                if (str_ends_with($host, $suffix)) {
+                    return $code;
+                }
+            }
             return 'USD';
         }
 
@@ -595,7 +839,7 @@ trait WebScraperEngineTrait
     }
 
     /**
-     * Extracts array of product image URLs found in the DOM.
+     * Extracts product image URLs from gallery elements.
      *
      * @param Crawler $crawler DomCrawler instance.
      * @return array<int, string>
@@ -604,115 +848,102 @@ trait WebScraperEngineTrait
     {
         $images = [];
 
-        // Scoped and platform-specific selectors (Jumia, Jiji, AliExpress, Shopify, Amazon)
-        $selectors = [
-            '#slide-container img', '#slide-container a',
-            '.-gallery img', '.-gallery a', '.image-gallery img',
-            '[data-testid="product-images"] img', '[data-testid="media-thumbnail"] img',
-            '.qa-image-block img', '.b-slider img', '.b-slider__item img',
-            '.images-view-item img', '.pdp-mod-product-badge-wrapper img',
-            '.product-single__photos img', '.product-gallery img',
-            '#slider img', '#product-gallery img', 'main img', '.b-slider-image__wrapper'
+        // gallery selectors first, "main img" only if nothing else matched
+        $groups = [
+            '#slide-container img, #imgTagWrapperId img, .-gallery img, .image-gallery img, '
+            . '[data-testid="product-images"] img, [data-testid="media-thumbnail"] img, .qa-image-block img, '
+            . '.b-slider img, .images-view-item img, .product__media img, .product-single__photos img, '
+            . '.woocommerce-product-gallery img, .product-gallery img, #product-gallery img',
+            'main img',
         ];
 
-        foreach ($selectors as $selector) {
-            try {
-                $crawler->filter($selector)->each(function (Crawler $node) use (&$images) {
-                    $candidates = [
-                        $node->attr('data-full-src'),
-                        $node->attr('data-zoom-image'),
-                        $node->attr('data-large-image'),
-                        $node->attr('data-image-src'),
-                        $node->attr('data-original'),
-                        $node->attr('data-original-src'),
-                        $node->attr('data-lazy-src'),
-                        $node->attr('data-fsrc'),
-                        $node->attr('data-image'),
-                        $node->attr('data-src'),
-                        $node->attr('data-lazy'),
-                        $node->attr('srcset'),
-                        $node->attr('data-srcset'),
-                        $node->attr('src'),
-                        $node->attr('href'),
-                    ];
+        $attributes = [
+            'data-old-hires', 'data-large_image', 'data-large-image', 'data-zoom-image', 'data-full-src',
+            'data-srcset', 'srcset', 'data-original', 'data-lazy-src', 'data-src', 'src',
+        ];
 
-                    foreach ($candidates as $src) {
-                        if (!$src) {
-                            continue;
-                        }
+        foreach ($groups as $selector) {
+            $crawler->filter($selector)->each(function (Crawler $node) use (&$images, $attributes) {
+                foreach ($attributes as $attribute) {
+                    $src = trim((string) $node->attr($attribute));
 
-                        // Extract primary URL from srcset if present
-                        if (str_contains($src, ',')) {
-                            $parts = explode(',', $src);
-                            $src = trim(explode(' ', trim($parts[0]))[0]);
-                        }
-
-                        $resolved = $this->resolveUrl($src);
-                        if ($resolved && $this->isValidImageUrl($resolved)) {
-                            $images[] = $resolved;
-                            break;
-                        }
+                    if (str_ends_with($attribute, 'srcset')) {
+                        $src = $this->largestFromSrcset($src);
                     }
-                });
-            } catch (\Throwable $e) {
-                continue;
-            }
 
-            if (count($images) >= 8) {
+                    if ($src !== '' && !str_starts_with($src, 'data:')) {
+                        $images[] = $src;
+                        break;
+                    }
+                }
+            });
+
+            if ($images) {
                 break;
             }
         }
 
-        return array_values(array_unique($images));
+        return array_slice($images, 0, 20);
+    }
+
+    /** Biggest candidate of a srcset. URLs may contain commas */
+    private function largestFromSrcset(string $srcset): string
+    {
+        $best = '';
+        $size = -1.0;
+
+        foreach (preg_split('/,\s+|(?<=\d[wx]),/', $srcset) as $candidate) {
+            [$url, $descriptor] = array_pad(preg_split('/\s+/', trim($candidate), 2), 2, '1x');
+            if ((float) $descriptor > $size) {
+                [$best, $size] = [$url, (float) $descriptor];
+            }
+        }
+
+        return $best;
+    }
+
+    /** Absolute, filtered and de-duplicated image list */
+    protected function cleanImages(array $images): array
+    {
+        $clean = [];
+
+        foreach ($images as $image) {
+            $url = is_string($image) ? $this->resolveUrl(trim($image)) : null;
+
+            if (!$url || !$this->isValidImageUrl($url)) {
+                continue;
+            }
+
+            // same picture in different sizes counts once
+            $key = preg_replace(
+                ['~([?&])(w|h|width|height|q|quality|v)=[^&]*~i', '~/fit-in/\d+x\d+/|/\d+x\d+/~', '~_(\d+x\d*|x\d+)(?=\.\w+)~', '~\._[^/]*_(?=\.)~', '~[?&]+$~'],
+                ['$1', '/', '', '', ''],
+                $url
+            );
+
+            $clean[$key] ??= $url;
+        }
+
+        return array_values($clean);
     }
 
     /**
-     * Strict validator to ensure strings are actual image URLs.
+     * Rejects icons, badges and non http sources. Query strings are kept
+     * because many CDNs need them.
      *
      * @param string|null $url
      * @return bool
      */
     protected function isValidImageUrl(?string $url): bool
     {
-        if (!$url || !is_string($url)) {
+        if (!$url || !preg_match('~^(https?:)?//|^/~i', $url)) {
             return false;
         }
 
-        // 1. Must start with http, relative protocol //, or root-relative path /
-        if (!preg_match('/^(https?:\/\/|\/\/|\/)/i', $url)) {
-            return false;
-        }
+        $path = (string) parse_url($url, PHP_URL_PATH);
 
-        // 2. Reject non-image strings or objects embedded in schema text
-        if (str_contains($url, 'ImageObject') || str_contains($url, ' ')) {
-            return false;
-        }
-
-        // 3. Blacklist pattern filtering for icons, UI badges, security seals, and cross-sell keyword markers
-        $blacklistPattern = '/(privacy-choices|logo|icon|badge|avatar|banner|payment|trust|sprite|loader|spinner|placeholder|apple-tv|subscription|star-rating)/i';
-        if (preg_match($blacklistPattern, $url)) {
-            return false;
-        }
-
-        // 4. Single-pass host check using regex instead of looping
-        $parsedHost = strtolower(parse_url($url, PHP_URL_HOST) ?? '');
-
-        if (!empty($parsedHost)) {
-            $company = strtolower($this->company ?? '');
-            
-            // Single regex matching company name OR trusted multi-tenant CDNs
-            $cdnPattern = '/(scene7|cloudinary|imgix|shopify|ssl-images-amazon|media-amazon|akamaized|cloudfront|fastly|fbcdn)/i';
-
-            $isCompanyHost = !empty($company) && str_contains($parsedHost, $company);
-            
-            if (!$isCompanyHost && !preg_match($cdnPattern, $parsedHost)) {
-                return false;
-            }
-        }
-
-        // 5. Must have valid image extension or e-commerce image path signatures
-        return (bool) preg_match('/\.(jpg|jpeg|png|webp)(\?.*)?$/i', $url) 
-            || Str::contains($url, ['/seo/', '/asr/', '/product/', '/fit-in/']);
+        // whole words only, so "silicone" is not treated as "icon"
+        return !preg_match('~(?<![a-z])(logo|icons?|badge|avatar|banner|sprite|loader|spinner|placeholder|star-rating|pixel|blank)(?![a-z])|\.(svg|gif)$~i', $path);
     }
 
     /**
@@ -727,7 +958,7 @@ trait WebScraperEngineTrait
     }
 
     /**
-     * Converts relative image URLs into absolute fully-qualified URLs.
+     * Converts relative URLs into absolute ones.
      *
      * @param string|null $url Rel or Abs URL.
      * @return string|null Absolute URL string.
@@ -738,17 +969,13 @@ trait WebScraperEngineTrait
             return null;
         }
 
-        if (str_starts_with($url, '//')) {
-            return 'https:' . $url;
+        if (preg_match('~^https?://~i', $url)) {
+            return $url;
         }
 
-        if (!filter_var($url, FILTER_VALIDATE_URL)) {
-            $parse = parse_url($this->rawUrl);
-            $base = ($parse['scheme'] ?? 'https') . '://' . ($parse['host'] ?? '');
-            return rtrim($base, '/') . '/' . ltrim($url, '/');
-        }
+        $base = $this->finalUrl ?? $this->rawUrl;
 
-        return $url;
+        return (string) UriResolver::resolve(new Uri($base), new Uri($url));
     }
 
     /**

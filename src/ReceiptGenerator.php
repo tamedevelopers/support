@@ -15,21 +15,21 @@ class ReceiptGenerator {
 
     use ReceiptGeneratorTrait;
 
-    private $data = [];
-    private $currency = [];
-    private $design = 'modern';
-    private $fontPath = '';
-    private $currentFont = '';
-    private $outputFormat = 'png';
-    private $width = 600;
-    private $height = 800;
-    private $heading;
-    private $designColors;
-    private $paperSizes;
-    private $paperSize = 'letter';
-    private $dpi = 72; // Default DPI for screen
-    private $generate = true;
-    private $badge = false;
+    private array $data = [];
+    private array $currency = [];
+    private string $design = 'modern';
+    private string $fontPath = '';
+    private string $currentFont = '';
+    private string $outputFormat = 'png';
+    private int|float $width = 600;
+    private int|float $height = 800;
+    private array $heading;
+    private array $designColors;
+    private array $paperSizes;
+    private string $paperSize = 'letter';
+    private int|float $dpi = 72; // Default DPI for screen
+    private bool $generate = true;
+    private bool $badge = false;
     
     // Supported designs
     private $supportedDesigns = ['modern', 'classic', 'minimal', 'corporate', 'invoice'];
