@@ -91,6 +91,19 @@ class Collection extends CollectionProperty implements IteratorAggregate, ArrayA
     }
 
     /**
+     * Format Pagination Data
+     * 
+     * @param array $options
+     * @return string
+     */
+    public function showingPage($options = [])
+    {
+        if(self::$isPaginate){
+            self::$paginator->showingPage($options);
+        }
+    }
+
+    /**
      * With this helper we're able to build support
      * for multiple pagination on same page without conflicts
      * 
