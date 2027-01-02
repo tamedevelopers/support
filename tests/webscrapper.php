@@ -6,7 +6,7 @@ require_once __DIR__ . '/../vendor/autoload.php';
 
 
 $url = [
-    'jiji' => 'https://jiji.ng/lekki/cars/kia-sportage-ex-4dr-suv-2-4l-4cyl-6a-2012-gray-GZO5ddb73LGlt7jYDg9AU7E.html',
+    'jiji' => 'https://jiji.ng/lekki/cars/lexus-es-350-luxury-fwd-2019-black-b3PH9pciHJfEVocG3RTarksg.html',
     'ebay' => 'https://www.ebay.com/itm/365749807558',
     'ebay2' => 'https://www.ebay.com/itm/386936766515',
     'jumia' => 'https://www.jumia.com.ng/nivea-sun-uv-sunscreen-face-shine-control-cream-spf-50-50ml-pack-of-2-404808434.html',

@@ -44,7 +44,7 @@ class WebScraper extends WebScraperApi
     protected string $company;
 
     /**
-     * Scraping engine strategy ('auto', 'dom' or 'chromium').
+     * Scraping engine: 'auto' or 'dom' (escalates when needed), 'chromium', or 'http' (no browser).
      *
      * @var string
      */
@@ -137,7 +137,7 @@ class WebScraper extends WebScraperApi
     /**
      * Set the scraping execution engine.
      *
-     * @param 'auto'|'dom'|'chromium' $engine
+     * @param 'auto'|'dom'|'chromium'|'http' $engine
      * @return $this
      */
     public function setEngine(string $engine)
@@ -236,7 +236,8 @@ class WebScraper extends WebScraperApi
         if (!in_array($this->engine, ['headless', 'chrome', 'chromium'])) {
             $steps['direct'] = fn() => $this->fetchViaGuzzle($this->rawUrl);
         }
-        if ($this->engine !== 'dom' && $this->findChrome()) {
+        $chromeFound = (bool) $this->findChrome();
+        if ($this->engine !== 'http' && $chromeFound) {
             $steps['chromium'] = fn() => $this->fetchViaHeadlessBrowser($this->rawUrl);
         }
         // AliExpress loads the price late, so one more render often gets it
@@ -251,6 +252,9 @@ class WebScraper extends WebScraperApi
         $bestScore = -1;
         $used = $this->engine;
         $attempts = [];
+        if ($this->engine !== 'http' && !$chromeFound) {
+            $attempts['chromium'] = 'skipped: Chrome not found or proc_open disabled. Set CHROME_PATH.';
+        }
 
         if (!$this->isSafeUrl($this->rawUrl)) {
             $this->fetchError = 'URL is not a public http(s) address.';
