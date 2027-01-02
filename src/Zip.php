@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tamedevelopers\Support;
 
 use ZipArchive;
+use FilesystemIterator;
 use RecursiveIteratorIterator;
 use RecursiveDirectoryIterator;
 use Tamedevelopers\Support\Capsule\File;
@@ -90,40 +91,12 @@ class Zip {
      */
     public static function zip($sourcePath, $destinationZip, $level = 0)
     {
-        $sourcePath     = self::getBasePath($sourcePath);
-        $destinationZip = self::getBasePath($destinationZip);
+        $sourcePath     = self::resolvePath($sourcePath);
+        $destinationZip = self::resolvePath($destinationZip);
 
-        // Delete existing file to avoid appending to it
-        if (File::exists($destinationZip)) {
-            File::delete($destinationZip);
-        }
+        $result = self::createZip($sourcePath, $destinationZip, (int) $level);
 
-        // If it's a folder, call the zipFolder function
-        if (File::isDirectory($sourcePath)) {
-            $result = self::zipFolder($sourcePath, $destinationZip, $level);
-        } else {
-            // If it's a file, create a zip containing just that file
-            $zip = new ZipArchive();
-
-            if ($zip->open($destinationZip, ZipArchive::CREATE) !== true) {
-                return new self($sourcePath, null);
-            }
-            
-            if(!File::exists($sourcePath)){
-                return new self($sourcePath, null);
-            }
-
-            // Add the file to the zip
-            $zip->addFile($sourcePath, basename($sourcePath));
-            $zip->setCompressionName(basename($sourcePath), ZipArchive::CM_DEFLATE, $level);
-
-            $zip->close();
-
-            $result = File::exists($destinationZip);
-        }
-
-        self::$lastArchivePath = $result ? $destinationZip : null;
-        return new self($sourcePath, $result ? $destinationZip : null);
+        return self::result($sourcePath, $result ? $destinationZip : null);
     }
 
     /**
@@ -136,74 +109,40 @@ class Zip {
      */
     public static function gzip($sourcePath, $destinationGz, $level = 9)
     {
-        $sourcePath     = self::getBasePath($sourcePath);
-        $destinationGz  = self::getBasePath($destinationGz);
+        $sourcePath    = self::resolvePath($sourcePath);
+        $destinationGz = self::resolvePath($destinationGz);
 
-        // Delete existing file to avoid appending to it
-        if (File::exists($destinationGz)) {
-            File::delete($destinationGz);
-        }
+        // Gzip is not supported for directories
+        $result = self::createGzip($sourcePath, $destinationGz, (int) $level);
 
-        if (File::isDirectory($sourcePath)) {
-            return new self($sourcePath, null); // Gzip not supported for directories
-        }
-
-        if (!File::exists($sourcePath)) {
-            return new self($sourcePath, null);
-        }
-
-        $gz = gzopen($destinationGz, 'w' . $level);
-        if (!$gz) {
-            return new self($sourcePath, null);
-        }
-
-        $content = File::get($sourcePath);
-        gzwrite($gz, $content);
-        gzclose($gz);
-
-        $result = File::exists($destinationGz);
-
-        self::$lastArchivePath = $result ? $destinationGz : null;
-        return new self($sourcePath, $result ? $destinationGz : null);
+        return self::result($sourcePath, $result ? $destinationGz : null);
     }
 
     /**
      * Compress the source into gzip format using the archive path as base.
+     * A zip archive is also rebuilt with the same level.
      *
-     * @param int $level Compression level for gzip (0-9, default 9).
+     * @param int $level Compression level (0-9, default 9).
      * @return Zip Returns $this.
      */
     public function compress($level = 9)
     {
+        $this->compressed = false;
+
         if (!$this->sourcePath || !$this->archivePath) {
             return $this;
         }
 
-        $base = pathinfo($this->archivePath, PATHINFO_DIRNAME) . '/' . pathinfo($this->archivePath, PATHINFO_FILENAME);
-        $gzPath = $base . '.gz';
+        $info   = pathinfo($this->archivePath);
+        $gzPath = $info['dirname'] . '/' . $info['filename'] . '.gz';
 
-        // Delete existing files to avoid appending
-        if (File::exists($gzPath)) {
-            File::delete($gzPath);
+        if (is_file($this->sourcePath) && self::createGzip($this->sourcePath, $gzPath, (int) $level)) {
+            $this->compressed = true;
         }
 
-        $this->compressed = false;
-        if (!File::isDirectory($this->sourcePath)) {
-            $gzipResult = self::gzip($this->sourcePath, $gzPath, $level);
-            if ($gzipResult->getArchivePath() !== null) {
-                $this->compressed = true;
-            }
-        }
-
-        // For ZIP archives, re-compress with level 9
-        if ($this->archivePath && pathinfo($this->archivePath, PATHINFO_EXTENSION) === 'zip') {
-            if (File::exists($this->archivePath)) {
-                File::delete($this->archivePath);
-            }
-            $reZipResult = self::zip($this->sourcePath, $this->archivePath, 9);
-            if ($reZipResult->getArchivePath() !== null) {
-                $this->compressed = true;
-            }
+        if (strtolower($info['extension'] ?? '') === 'zip'
+            && self::createZip($this->sourcePath, $this->archivePath, (int) $level)) {
+            $this->compressed = true;
         }
 
         return $this;
@@ -214,27 +153,30 @@ class Zip {
      *
      * @param  string $sourcePath
      * - [base path will be automatically added]
-     * 
+     *
      * @param  string $destination
      * - [base path will be automatically added]
-     * 
+     *
      * @return bool
      */
     public static function unzip($sourcePath, $destination)
     {
-        $sourcePath  = self::getBasePath($sourcePath);
-        $destination = self::getBasePath($destination);
+        $sourcePath  = self::resolvePath($sourcePath);
+        $destination = self::resolvePath($destination);
 
-        $extension = pathinfo($sourcePath, PATHINFO_EXTENSION);
-        if ($extension === 'zip') {
-            return self::unzipFile($sourcePath, $destination);
-        } elseif ($extension === 'gz') {
-            return self::unzipGz($sourcePath, $destination);
-        } elseif (File::isDirectory($sourcePath)) {
+        if (File::isDirectory($sourcePath)) {
             return self::unzipFolder($sourcePath, $destination);
         }
 
-        return false; // Unsupported file type
+        if (!is_file($sourcePath)) {
+            return false;
+        }
+
+        return match (strtolower(pathinfo($sourcePath, PATHINFO_EXTENSION))) {
+            'zip'   => self::unzipFile($sourcePath, $destination),
+            'gz'    => self::unzipGz($sourcePath, $destination),
+            default => false,
+        };
     }
 
     /**
@@ -249,132 +191,267 @@ class Zip {
             return;
         }
 
-        $filePath = self::getBasePath($this->archivePath);
+        $filePath = self::resolvePath($this->archivePath);
 
-        if(File::exists($filePath)){
-            // Determine content type based on file extension
-            $extension = strtolower(pathinfo($this->archivePath, PATHINFO_EXTENSION));
-            $contentType = match($extension) {
-                'zip' => 'application/zip',
-                'gz' => 'application/gzip',
-                default => 'application/octet-stream'
-            };
+        if (!is_file($filePath) || headers_sent()) {
+            return;
+        }
 
-            // Set headers to download the archive file
-            header("Content-Type: {$contentType}");
-            header("Content-Disposition: attachment; filename=" . basename($this->archivePath));
-            header('Content-Length: ' . filesize($filePath));
+        $contentType = match (strtolower(pathinfo($filePath, PATHINFO_EXTENSION))) {
+            'zip'   => 'application/zip',
+            'gz'    => 'application/gzip',
+            default => 'application/octet-stream'
+        };
 
-            // Read the file to output the download
-            readfile($filePath);
+        // buffered output would corrupt the file
+        while (ob_get_level() > 0 && @ob_end_clean()) {
+        }
 
-            // Delete the archive file after download (optional)
-            if($unlink){
-                File::delete($filePath);
-            }
+        header("Content-Type: {$contentType}");
+        header('Content-Disposition: attachment; filename="' . str_replace(['"', "\r", "\n"], '', basename($filePath)) . '"');
+        header('Content-Length: ' . filesize($filePath));
+
+        // delete only after the whole file was sent
+        if (readfile($filePath) === filesize($filePath) && $unlink) {
+            File::delete($filePath);
         }
     }
 
     /**
-     * Unzip a zip file.
-     *
-     * @param string $file The path to the zip file.
-     * @param string $destination The path to the destination directory where the contents will be extracted.
-     * @return bool True if the unzip operation was successful, false otherwise.
+     * Add the base path once, even if it is already there.
      */
-    private static function unzipFile($file, $destination)
+    private static function resolvePath(mixed $path): string
     {
-        // Create object
-        $zip = new ZipArchive();
+        $path = (string) $path;
+        $base = rtrim(str_replace('\\', '/', (string) self::getBasePath('')), '/');
 
-        // Open archive
-        if ($zip->open($file) !== true) {
+        if ($base !== '' && str_starts_with(str_replace('\\', '/', $path), $base . '/')) {
+            return $path;
+        }
+
+        return (string) self::getBasePath($path);
+    }
+
+    /**
+     * Build the result instance and remember the last archive.
+     */
+    private static function result(string $sourcePath, ?string $archivePath): self
+    {
+        self::$lastArchivePath = $archivePath;
+
+        return new self($sourcePath, $archivePath);
+    }
+
+    /**
+     * Create the parent folder of a file.
+     */
+    private static function ensureDirectory(string $directory): bool
+    {
+        if (!File::isDirectory($directory)) {
+            File::makeDirectory($directory, 0755, true);
+        }
+
+        return File::isDirectory($directory);
+    }
+
+    /**
+     * True when both paths point to the same existing file.
+     */
+    private static function isSameFile(string $first, string $second): bool
+    {
+        $real = realpath($first);
+
+        return $real !== false && $real === realpath($second);
+    }
+
+    /**
+     * Build a zip in a temporary file, so a failure keeps the old archive.
+     */
+    private static function createZip(string $source, string $destination, int $level): bool
+    {
+        if (!file_exists($source) || File::isDirectory($destination)
+            || self::isSameFile($source, $destination) || !self::ensureDirectory(dirname($destination))) {
             return false;
         }
 
-        // Extract contents to destination directory
-        $zip->extractTo($destination);
+        $temp = $destination . '.' . bin2hex(random_bytes(6)) . '.tmp';
+        $zip  = new ZipArchive();
 
-        // Close archive
-        $zip->close();
+        if ($zip->open($temp, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
+            return false;
+        }
+
+        $added = File::isDirectory($source)
+            ? self::zipFolder($zip, $source, [$destination, $temp], $level)
+            : self::addToZip($zip, $source, basename($source), $level);
+
+        if ($zip->close() && $added && is_file($temp) && @rename($temp, $destination)) {
+            return true;
+        }
+
+        if (is_file($temp)) {
+            File::delete($temp);
+        }
+
+        return false;
+    }
+
+    /**
+     * Add one file. Level 0 stores it without compression.
+     */
+    private static function addToZip(ZipArchive $zip, string $file, string $name, int $level): bool
+    {
+        $level = max(0, min(9, $level));
+
+        return $zip->addFile($file, $name)
+            && $zip->setCompressionName($name, $level === 0 ? ZipArchive::CM_STORE : ZipArchive::CM_DEFLATE, $level);
+    }
+
+    /**
+     * Add a folder's contents, including empty folders.
+     */
+    private static function zipFolder(ZipArchive $zip, string $folder, array $skip, int $level): bool
+    {
+        $skip  = array_map(fn($path) => self::normalize($path), $skip);
+
+        /** @var RecursiveIteratorIterator|RecursiveDirectoryIterator $files */
+        $files = new RecursiveIteratorIterator(
+            new RecursiveDirectoryIterator($folder, FilesystemIterator::SKIP_DOTS),
+            RecursiveIteratorIterator::SELF_FIRST
+        );
+
+        foreach ($files as $file) {
+            // relative to the folder, with "/" on every system
+            $name = str_replace('\\', '/', $files->getSubPathname());
+
+            if ($file->isDir()) {
+                $zip->addEmptyDir($name);
+            } elseif (!in_array(self::normalize($file->getPathname()), $skip, true)
+                && !self::addToZip($zip, $file->getPathname(), $name, $level)) {
+                return false;
+            }
+        }
 
         return true;
     }
 
     /**
-     * Zip a folder and its contents.
-     *
-     * @param string $sourceFolder The path to the folder to zip.
-     * @param string $destinationZip The path for the resulting zip file.
-     * @param int $level Compression level.
-     * @return bool True if the zip operation was successful, false otherwise.
+     * Comparable path, also for files that do not exist yet.
      */
-    private static function zipFolder($sourceFolder, $destinationZip, $level = 0)
+    private static function normalize(string $path): string
     {
-        $zip = new ZipArchive();
+        $directory = realpath(dirname($path)) ?: dirname($path);
 
-        if ($zip->open($destinationZip, ZipArchive::CREATE) !== true) {
-            return false;
-        }
-
-        $files = new RecursiveIteratorIterator(
-            new RecursiveDirectoryIterator($sourceFolder),
-            RecursiveIteratorIterator::LEAVES_ONLY
-        );
-
-        foreach ($files as $name => $file) {
-            if (!$file->isDir()) {
-                $filePath = $file->getRealPath();
-
-                // Remove the source folder name from the local path
-                $localPath = substr($filePath, strlen($sourceFolder) + 1);
-
-                // Add the contents of the source folder to the zip without the source folder name
-                $zip->addFile($filePath, $localPath);
-                $zip->setCompressionName($localPath, ZipArchive::CM_DEFLATE, $level);
-            }
-        }
-
-        $zip->close();
-
-        return File::exists($destinationZip);
+        return str_replace('\\', '/', $directory) . '/' . basename($path);
     }
 
     /**
-     * Unzip a folder and its contents.
+     * Stream a file into gzip without loading it into memory.
+     */
+    private static function createGzip(string $source, string $destination, int $level): bool
+    {
+        if (!is_file($source) || File::isDirectory($destination)
+            || self::isSameFile($source, $destination) || !self::ensureDirectory(dirname($destination))) {
+            return false;
+        }
+
+        $temp   = $destination . '.' . bin2hex(random_bytes(6)) . '.tmp';
+        $input  = fopen($source, 'rb');
+        $output = $input ? gzopen($temp, 'wb' . max(0, min(9, $level))) : false;
+        $done   = false;
+
+        if ($output) {
+            $done = true;
+            while (!feof($input)) {
+                $chunk = fread($input, 1048576);
+                if ($chunk === false || ($chunk !== '' && gzwrite($output, $chunk) !== strlen($chunk))) {
+                    $done = false;
+                    break;
+                }
+            }
+            $done = gzclose($output) && $done;
+        }
+
+        if ($input) {
+            fclose($input);
+        }
+
+        if ($done && @rename($temp, $destination)) {
+            return true;
+        }
+
+        if (is_file($temp)) {
+            File::delete($temp);
+        }
+
+        return false;
+    }
+
+    /**
+     * Unzip a zip file. Archives with paths outside the destination are refused.
      *
-     * @param string $sourceFolder The path to the folder to unzip.
-     * @param string $destination The path to the destination directory where the contents will be extracted.
-     * @return bool True if the unzip operation was successful, false otherwise.
+     * @param string $file The path to the zip file.
+     * @param string $destination The directory to extract into.
+     * @return bool
+     */
+    private static function unzipFile($file, $destination)
+    {
+        $zip = new ZipArchive();
+
+        if ($zip->open($file) !== true) {
+            return false;
+        }
+
+        for ($i = 0; $i < $zip->numFiles; $i++) {
+            $name = str_replace('\\', '/', (string) $zip->getNameIndex($i));
+
+            if (preg_match('~^/|^[a-z]:|(^|/)\.\.(/|$)~i', $name)) {
+                $zip->close();
+                return false;
+            }
+        }
+
+        $result = self::ensureDirectory($destination) && $zip->extractTo($destination);
+        $zip->close();
+
+        return $result;
+    }
+
+    /**
+     * Copy a folder and its contents.
+     *
+     * @param string $sourceFolder The folder to copy.
+     * @param string $destination The directory to copy into.
+     * @return bool
      */
     private static function unzipFolder($sourceFolder, $destination)
     {
-        // Create the destination directory if it doesn't exist
-        File::makeDirectory($destination, 0777, true);
+        if (!self::ensureDirectory($destination)) {
+            return false;
+        }
 
+        // copying a folder into itself would never end
+        $from = rtrim(str_replace('\\', '/', (string) realpath($sourceFolder)), '/') . '/';
+        $to   = rtrim(str_replace('\\', '/', (string) realpath($destination)), '/') . '/';
+        if (str_starts_with($to, $from)) {
+            return false;
+        }
+
+        /** @var RecursiveIteratorIterator|RecursiveDirectoryIterator $files */
         $files = new RecursiveIteratorIterator(
-            new RecursiveDirectoryIterator($sourceFolder),
-            RecursiveIteratorIterator::LEAVES_ONLY
+            new RecursiveDirectoryIterator($sourceFolder, FilesystemIterator::SKIP_DOTS),
+            RecursiveIteratorIterator::SELF_FIRST
         );
 
-        foreach ($files as $name => $file) {
-            if (!$file->isDir()) {
-                $filePath = $file->getRealPath();
+        foreach ($files as $file) {
+            $target = rtrim($destination, '/\\') . '/' . $files->getSubPathname();
 
-                // Remove the source folder name from the local path
-                $localPath = substr($filePath, strlen($sourceFolder) + 1);
-
-                // full path
-                $destinationPath = $destination . '/' . $localPath;
-
-                // Ensure the destination directory for the file exists
-                $destinationDir = dirname($destinationPath);
-
-                // Create the destination directory if it doesn't exist
-                File::makeDirectory($destinationDir, 0777, true);
-
-                // copy the contents of the filepath to destinationPath
-                File::copy($filePath, $destinationPath);
+            if ($file->isDir()) {
+                if (!self::ensureDirectory($target)) {
+                    return false;
+                }
+            } elseif (!copy($file->getPathname(), $target)) {
+                return false;
             }
         }
 
@@ -385,28 +462,54 @@ class Zip {
      * Unzip a gz file.
      *
      * @param string $file The path to the gz file.
-     * @param string $destination The path to the destination directory or file.
-     * @return bool True if the unzip operation was successful, false otherwise.
+     * @param string $destination A directory or a file path.
+     * @return bool
      */
     private static function unzipGz($file, $destination)
     {
-        $gz = gzopen($file, 'r');
-        if (!$gz) {
+        $target = File::isDirectory($destination)
+            ? rtrim($destination, '/\\') . '/' . pathinfo($file, PATHINFO_FILENAME)
+            : $destination;
+
+        if (self::isSameFile($file, $target) || !self::ensureDirectory(dirname($target))) {
             return false;
         }
 
-        $content = '';
-        while (!gzeof($gz)) {
-            $content .= gzread($gz, 8192);
+        // gzopen would silently read a file that is not gzip
+        if (file_get_contents($file, false, null, 0, 2) !== "\x1f\x8b") {
+            return false;
         }
-        gzclose($gz);
 
-        $filename = pathinfo($file, PATHINFO_FILENAME);
-        $destFile = File::isDirectory($destination) ? $destination . '/' . $filename : $destination;
-        File::makeDirectory(dirname($destFile), 0777, true);
-        file_put_contents($destFile, $content);
+        $input  = gzopen($file, 'rb');
+        $temp   = $target . '.' . bin2hex(random_bytes(6)) . '.tmp';
+        $output = $input ? fopen($temp, 'wb') : false;
+        $done   = false;
 
-        return true;
+        if ($output) {
+            $done = true;
+            while (!gzeof($input)) {
+                $chunk = gzread($input, 1048576);
+                if ($chunk === false || fwrite($output, $chunk) !== strlen($chunk)) {
+                    $done = false;
+                    break;
+                }
+            }
+            $done = fclose($output) && $done;
+        }
+
+        if ($input) {
+            gzclose($input);
+        }
+
+        if ($done && @rename($temp, $target)) {
+            return true;
+        }
+
+        if (is_file($temp)) {
+            File::delete($temp);
+        }
+
+        return false;
     }
 
 }

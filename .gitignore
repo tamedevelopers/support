@@ -15,5 +15,6 @@
 /.htaccess
 /domains.json
 /scrapper.zip
+/newData.zip
 tame
 composer.lock
