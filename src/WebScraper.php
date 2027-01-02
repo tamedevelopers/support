@@ -271,6 +271,13 @@ class WebScraper extends WebScraperApi
                     break;
                 }
 
+                if ($this->isUnavailableProduct($html)) {
+                    $this->fetchError = 'Product unavailable: the site redirected to a different page.';
+                    $attempts[$name] .= ', redirected away from the product';
+                    $best = [];
+                    break;
+                }
+
                 if ($this->isBlockedPage($html)) {
                     $this->fetchError = "Blocked by the website (HTTP {$this->httpStatus}).";
                     $attempts[$name] .= ', blocked';
@@ -278,6 +285,11 @@ class WebScraper extends WebScraperApi
                 }
 
                 $this->parseHtml($html);
+                if (empty($this->data['name']) && empty($this->data['amount'])) {
+                    $this->fetchError = 'No product data found in the page.';
+                    $attempts[$name] .= ', no product data';
+                    continue;
+                }
                 $attempts[$name] .= empty($this->data['amount']) ? ', no price found' : ', price found';
                 $score = (!empty($this->data['name']) ? 1 : 0) + (!empty($this->data['amount']) ? 2 : 0);
 

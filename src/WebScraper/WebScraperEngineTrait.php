@@ -136,7 +136,8 @@ trait WebScraperEngineTrait
         }
 
         // gallery images are only needed when structured data has few
-        $images = $pick('images') ?? [];
+        // AliExpress structured data lists only part of its gallery
+        $images = ($this->company === 'aliexpress' ? ($sources[5]['images'] ?? []) : []) ?: ($pick('images') ?? []);
         if (count($images) < 2) {
             $images = array_merge($images, array_filter([$og['image']]), $this->getNodeImages($crawler));
         }
@@ -383,7 +384,8 @@ trait WebScraperEngineTrait
         }
 
         $crawler->filter('[class*="sku-item--property"]')->each(function (Crawler $group) use (&$data) {
-            $title = strtolower((string) $this->getNodeText($group, '[class*="sku-item--title"]'));
+            // "Metal color: Water Drop" -> "metal color"
+            $title = strtolower(explode(':', (string) $this->getNodeText($group, '[class*="sku-item--title"]'))[0]);
             $key   = str_contains($title, 'colo') ? 'colors' : (str_contains($title, 'size') ? 'sizes' : null);
 
             if ($key) {
@@ -572,9 +574,31 @@ trait WebScraperEngineTrait
     /** Captcha, challenge and error pages must not be read as products */
     protected function isBlockedPage(string $html): bool
     {
-        return trim($html) === ''
-            || $this->httpStatus >= 400
-            || preg_match('/<title>\s*(Robot or human|Pardon Our Interruption|Security Measure|Just a moment|Attention Required|Access Denied|Robot Check|Are you a human)|_cf_chl_opt|cf-browser-verification|\/errors\/validateCaptcha|\/_____tmd_____\/punish/i', $html) === 1;
+        if (trim($html) === '' || $this->httpStatus >= 400) {
+            return true;
+        }
+
+        if (preg_match('/<title[^>]*>\s*(Error Page \| eBay|Robot or human|Pardon Our Interruption|Security Measure|Just a moment|Attention Required|Access Denied|Robot Check|Are you a human)/i', $html)) {
+            return true;
+        }
+
+        // real product pages can mention these, so only trust them on small pages
+        return strlen($html) < 50000
+            && preg_match('/_cf_chl_opt|cf-browser-verification|\/errors\/validateCaptcha|\/_____tmd_____\/punish/i', $html) === 1;
+    }
+
+    /** Sold out or removed products often redirect to a category page */
+    protected function isUnavailableProduct(string $html): bool
+    {
+        // Jumia marks the category page it sends out of stock products to
+        if ($this->company === 'jumia' && preg_match('/property="og:url"\s+content="[^"]*[?&]oos=1/i', $html)) {
+            return true;
+        }
+
+        // the product number should still be in the address after redirects
+        return preg_match('/\d{6,}/', (string) parse_url((string) $this->rawUrl, PHP_URL_PATH), $match) === 1
+            && $this->finalUrl !== null
+            && !str_contains($this->finalUrl, $match[0]);
     }
 
     /**
@@ -820,7 +844,7 @@ trait WebScraperEngineTrait
 
         // specific first, generic last. "ins" is the sale price
         $selectors = [
-            '[itemprop="price"]', '.x-price-primary', '[class*="price-default--current"]', '[class*="price--currentPriceText"]', '.priceToPay .a-offscreen', '#corePrice_feature_div .a-offscreen',
+            '[itemprop="price"]', '.x-price-primary', '[class*="price-default--current--"]', '[class*="price--currentPriceText"]', '.priceToPay .a-offscreen', '#corePrice_feature_div .a-offscreen',
             '.a-price .a-offscreen', '#priceblock_dealprice', '#priceblock_ourprice', '#price_inside_buybox',
             '.-b.-ltr.-nn.-pxs', '.-b.-primary.-fs24', '.qa-advert-price', '[itemprop="offers"] .price',
             '.product-price-current', '[data-pl="product-price"]', '[data-asin-price]',
