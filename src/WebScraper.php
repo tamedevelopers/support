@@ -91,6 +91,9 @@ class WebScraper extends WebScraperApi
     /** URL after redirects, used to resolve relative links */
     protected ?string $finalUrl = null;
 
+    /** Folder where downloaded HTML is saved for inspection */
+    protected ?string $htmlFolder = null;
+
     /** Allow localhost and private network targets */
     protected bool $allowPrivate = false;
 
@@ -152,6 +155,17 @@ class WebScraper extends WebScraperApi
     public function setProxy(string $proxy)
     {
         $this->proxy = $proxy;
+        return $this;
+    }
+
+    /**
+     * Save the HTML of every attempt into a folder, to see what each site returned.
+     *
+     * @return $this
+     */
+    public function saveHtml(string $folder)
+    {
+        $this->htmlFolder = rtrim($folder, '/\\');
         return $this;
     }
 
@@ -232,6 +246,7 @@ class WebScraper extends WebScraperApi
         $best = [];
         $bestScore = -1;
         $used = $this->engine;
+        $attempts = [];
 
         if (!$this->isSafeUrl($this->rawUrl)) {
             $this->fetchError = 'URL is not a public http(s) address.';
@@ -244,6 +259,12 @@ class WebScraper extends WebScraperApi
             try {
                 $html = (string) $step();
 
+                if ($this->htmlFolder) {
+                    is_dir($this->htmlFolder) || mkdir($this->htmlFolder, 0755, true);
+                    file_put_contents("{$this->htmlFolder}/{$this->company}-" . substr(md5($this->rawUrl), 0, 6) . "-{$name}.html", $html);
+                }
+                $attempts[$name] = "HTTP {$this->httpStatus}, " . strlen($html) . ' bytes';
+
                 // a missing page will not appear with another method
                 if ($name === 'direct' && in_array($this->httpStatus, [404, 410])) {
                     $this->fetchError = "Page not found (HTTP {$this->httpStatus}).";
@@ -252,10 +273,12 @@ class WebScraper extends WebScraperApi
 
                 if ($this->isBlockedPage($html)) {
                     $this->fetchError = "Blocked by the website (HTTP {$this->httpStatus}).";
+                    $attempts[$name] .= ', blocked';
                     continue;
                 }
 
                 $this->parseHtml($html);
+                $attempts[$name] .= empty($this->data['amount']) ? ', no price found' : ', price found';
                 $score = (!empty($this->data['name']) ? 1 : 0) + (!empty($this->data['amount']) ? 2 : 0);
 
                 if ($score > $bestScore) {
@@ -267,6 +290,7 @@ class WebScraper extends WebScraperApi
                 }
             } catch (\Throwable $e) {
                 $this->fetchError = $e->getMessage();
+                $attempts[$name] = 'error: ' . $e->getMessage();
             }
         }
 
@@ -280,6 +304,7 @@ class WebScraper extends WebScraperApi
         // Attach audit fingerprint metadata payload
         $this->attachFingerprint();
         $this->data['raw_data']['engine'] = $used;
+        $this->data['raw_data']['attempts'] = $attempts;
 
         return $this;
     }
@@ -371,11 +396,6 @@ class WebScraper extends WebScraperApi
      */
     public function getImages(): array
     {
-        /**
-         * getMainImage
-         *
-         * @return string|null
-         */
         return $this->getField('images', []);
     }
     

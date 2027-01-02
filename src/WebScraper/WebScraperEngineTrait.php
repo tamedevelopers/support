@@ -112,6 +112,8 @@ trait WebScraperEngineTrait
             $this->extractJsonLd($crawler),
             $this->extractWooCommerce($crawler),
             $this->extractAmazon($html),
+            $this->extractWalmart($crawler),
+            $this->extractAliExpress($html, $crawler),
         ];
 
         // first non-empty value wins
@@ -151,12 +153,12 @@ trait WebScraperEngineTrait
             'sku'         => $pick('sku') ?? $this->generateSku(),
             'company'     => ucfirst($this->company),
             'url'         => $this->cleanUrl,
-            'name'        => $this->cleanText($title),
-            'description' => $this->cleanText($description),
+            'name'        => $this->cleanTitle($title),
+            'description' => $this->cleanDescription($description),
             'main_image'  => $images[0],
             'images'      => $images,
-            'colors'      => $this->uniqueValues($pick('colors') ?? $this->extractSelectOptions($crawler, ['color', 'colour'])),
-            'sizes'       => $this->uniqueValues($pick('sizes') ?? $this->extractSelectOptions($crawler, ['size', 'capacity'])),
+            'colors'      => $this->uniqueValues($pick('colors') ?? ($this->extractSpecifics($crawler, 'colou?r') ?: $this->extractSelectOptions($crawler, ['color', 'colour']))),
+            'sizes'       => $this->uniqueValues($pick('sizes') ?? ($this->extractSelectOptions($crawler, ['size', 'capacity']) ?: $this->extractSpecifics($crawler, 'size'))),
             'qty'         => 1,
             'currency'    => $currency ? strtoupper(trim((string) $currency)) : null,
             'amount'      => $amount,
@@ -331,8 +333,108 @@ trait WebScraperEngineTrait
         return $data;
     }
 
+    /** Walmart ships product data in __NEXT_DATA__ */
+    protected function extractWalmart(Crawler $crawler): array
+    {
+        $script = $crawler->filter('script#__NEXT_DATA__');
+
+        if ($this->company !== 'walmart' || !$script->count()) {
+            return [];
+        }
+
+        $json    = json_decode($script->first()->text(null, false), true);
+        $product = $json['props']['pageProps']['initialData']['data']['product'] ?? [];
+        $data    = [
+            'name'     => $product['name'] ?? null,
+            'price'    => $product['priceInfo']['currentPrice']['price'] ?? null,
+            'currency' => $product['priceInfo']['currentPrice']['currencyUnit'] ?? null,
+            'images'   => array_column($product['imageInfo']['allImages'] ?? [], 'url'),
+            'colors'   => [],
+            'sizes'    => [],
+        ];
+
+        foreach ($product['variantCriteria'] ?? [] as $criteria) {
+            $name = strtolower($criteria['name'] ?? '');
+            $key  = str_contains($name, 'colo') ? 'colors' : (str_contains($name, 'size') ? 'sizes' : null);
+            if ($key) {
+                $data[$key] = array_column($criteria['variantList'] ?? [], 'name');
+            }
+        }
+
+        return $data;
+    }
+
+    /** AliExpress image list and rendered option buttons */
+    protected function extractAliExpress(string $html, Crawler $crawler): array
+    {
+        if ($this->company !== 'aliexpress') {
+            return [];
+        }
+
+        $data = [
+            'name'   => $this->getNodeText($crawler, '[data-pl="product-title"]'),
+            'images' => [],
+            'colors' => [],
+            'sizes'  => [],
+        ];
+
+        if (preg_match('/"imagePathList"\s*:\s*(\[[^\]]*\])/', $html, $match)) {
+            $data['images'] = json_decode($match[1], true) ?: [];
+        }
+
+        $crawler->filter('[class*="sku-item--property"]')->each(function (Crawler $group) use (&$data) {
+            $title = strtolower((string) $this->getNodeText($group, '[class*="sku-item--title"]'));
+            $key   = str_contains($title, 'colo') ? 'colors' : (str_contains($title, 'size') ? 'sizes' : null);
+
+            if ($key) {
+                $group->filter('[data-sku-col]')->each(function (Crawler $item) use (&$data, $key) {
+                    $data[$key][] = $item->attr('title')
+                        ?: $this->getNodeAttribute($item, 'img', 'alt')
+                        ?: $item->text();
+                });
+            }
+        });
+
+        return $data;
+    }
+
+    /** "Label: value" rows, used for single-variant listings (eBay, Jiji) */
+    protected function extractSpecifics(Crawler $crawler, string $label): array
+    {
+        $values = [];
+        $rows   = '.ux-labels-values, .b-advert-attribute, [itemprop="additionalProperty"]';
+
+        $crawler->filter($rows)->each(function (Crawler $row) use (&$values, $label) {
+            $key = $this->getNodeText($row, '.ux-labels-values__labels, .b-advert-attribute__key, [itemprop="name"]');
+
+            if ($key && preg_match('/^\s*(main |exterior )?' . $label . '\s*:?\s*$/i', $key)) {
+                $values[] = $this->getNodeText($row, '.ux-labels-values__values, .b-advert-attribute__value, [itemprop="value"]');
+            }
+        });
+
+        return $this->uniqueValues($values);
+    }
+
+    /** Remove the store name that sites append to titles */
+    private function cleanTitle($title): string
+    {
+        $title = $this->cleanText($title);
+        $store = preg_quote($this->company, '/');
+        $clean = preg_replace('/\s+[|\-–]\s+(?:buy\s+)?' . $store . '\b[^|]{0,30}$/iu', '', $title);
+
+        return trim((string) ($clean ?: $title));
+    }
+
+    /** A short store slogan is not a product description */
+    private function cleanDescription($description): string
+    {
+        $text = $this->cleanText($description);
+
+        return mb_strlen($text) < 90 && stripos($text, $this->company) !== false ? '' : $text;
+    }
+
     /** Wrap a single value or object into a list */
-    private function asList(string $value): array
+    private function asList($value): array
     {
         if ($value === null || $value === '') {
             return [];
@@ -342,7 +444,7 @@ trait WebScraperEngineTrait
     }
 
     /** Plain single-spaced text */
-    private function cleanText(string $text): string
+    private function cleanText($text): string
     {
         $text = strip_tags(html_entity_decode((string) $text, ENT_QUOTES | ENT_HTML5, 'UTF-8'));
 
@@ -367,7 +469,7 @@ trait WebScraperEngineTrait
     /**
      * "1,299.99", "1.299,99", "12.500" and "₦ 45,000" to float
      */
-    protected function toAmount(mixed $raw, ?string $currency = null): ?float
+    protected function toAmount($raw, ?string $currency = null): ?float
     {
         if (is_int($raw) || is_float($raw)) {
             return $raw > 0 ? (float) $raw : null;
@@ -472,7 +574,7 @@ trait WebScraperEngineTrait
     {
         return trim($html) === ''
             || $this->httpStatus >= 400
-            || preg_match('/<title>\s*(Just a moment|Attention Required|Access Denied|Robot Check|Are you a human)|_cf_chl_opt|cf-browser-verification|\/errors\/validateCaptcha/i', $html) === 1;
+            || preg_match('/<title>\s*(Robot or human|Pardon Our Interruption|Security Measure|Just a moment|Attention Required|Access Denied|Robot Check|Are you a human)|_cf_chl_opt|cf-browser-verification|\/errors\/validateCaptcha|\/_____tmd_____\/punish/i', $html) === 1;
     }
 
     /**
@@ -718,7 +820,7 @@ trait WebScraperEngineTrait
 
         // specific first, generic last. "ins" is the sale price
         $selectors = [
-            '[itemprop="price"]', '.priceToPay .a-offscreen', '#corePrice_feature_div .a-offscreen',
+            '[itemprop="price"]', '.x-price-primary', '[class*="price-default--current"]', '[class*="price--currentPriceText"]', '.priceToPay .a-offscreen', '#corePrice_feature_div .a-offscreen',
             '.a-price .a-offscreen', '#priceblock_dealprice', '#priceblock_ourprice', '#price_inside_buybox',
             '.-b.-ltr.-nn.-pxs', '.-b.-primary.-fs24', '.qa-advert-price', '[itemprop="offers"] .price',
             '.product-price-current', '[data-pl="product-price"]', '[data-asin-price]',
@@ -752,7 +854,7 @@ trait WebScraperEngineTrait
      */
     private function inferCurrencyFromPriceText(string $raw): ?string
     {
-        if (preg_match('/\b(USD|EUR|GBP|NGN|GHS|KES|ZAR|INR|CNY|JPY|CAD|AUD|BRL|AED|SAR|EGP|KWD)\b/', $raw, $match)) {
+        if (preg_match('/(?<![A-Z])(USD|EUR|GBP|NGN|GHS|KES|ZAR|INR|CNY|JPY|CAD|AUD|BRL|AED|SAR|EGP|KWD)(?![A-Z])/', $raw, $match)) {
             return $match[1];
         }
 
